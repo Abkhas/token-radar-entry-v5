@@ -58,29 +58,7 @@ h1 { font-size: 15px; letter-spacing: .16em; text-transform: uppercase; font-wei
 
 main { overflow: auto; padding: 8px 16px 14px; scrollbar-color: #26384a var(--bg); }
 
-/* ---------- evidence strip ---------- */
-.evidence { display: grid; grid-template-columns: 1.15fr 1.15fr 1.15fr .95fr; gap: 8px; margin-bottom: 8px; }
-.card { background: var(--panel); border: 1px solid var(--line); border-radius: 5px; padding: 7px 9px 6px; }
-.card h2 {
-  font-size: 9.5px; letter-spacing: .13em; text-transform: uppercase;
-  color: var(--muted); font-weight: 650; margin-bottom: 5px;
-}
-.card h2 span { color: var(--dim); letter-spacing: 0; text-transform: none; font-weight: 400; }
-.card table { width: 100%; border-collapse: collapse; font: 10.5px/1.35 var(--mono); }
-.card th { text-align: right; color: var(--dim); font-weight: 500; padding: 0 0 2px 6px; white-space: nowrap; }
-.card th:first-child, .card td:first-child { text-align: left; padding-left: 0; }
-.card td { text-align: right; padding: 1.5px 0 1.5px 6px; white-space: nowrap; border-top: 1px solid var(--line-soft); }
-.card td:first-child { color: var(--ink); }
-.card .note { color: var(--dim); font-size: 9.5px; margin-top: 4px; line-height: 1.35; }
 .keep { color: var(--green); }
-.drop { color: var(--dim); }
-.big { display: flex; gap: 12px; margin: 1px 0 4px; }
-.big div { line-height: 1.1; }
-.big b { display: block; font: 600 17px/1.1 var(--mono); color: var(--ink); }
-.big span { font-size: 9px; color: var(--muted); letter-spacing: .04em; text-transform: uppercase; }
-.kv { display: grid; grid-template-columns: 1fr auto; gap: 1px 8px; font: 10.5px/1.5 var(--mono); }
-.kv span { color: var(--muted); }
-.kv b { font-weight: 500; color: var(--ink); text-align: right; }
 
 /* ---------- board ---------- */
 .bar { display: flex; align-items: baseline; gap: 12px; padding: 2px 2px 5px; }
@@ -163,19 +141,6 @@ table.board tbody tr:focus-visible { outline: 1px solid var(--teal); outline-off
 .pcts span { display: block; color: var(--dim); font-size: 9px; }
 .pcts b { font-weight: 500; }
 
-.scatter { width: 100%; height: auto; display: block; background: #0b121a; border: 1px solid var(--line-soft); border-radius: 4px; }
-.scatter text { fill: var(--dim); font: 8.5px var(--mono); }
-.scatter .axis { stroke: #243444; stroke-width: 1; }
-.scatter .peer { fill: #3d5a72; }
-.scatter .peer.near { fill: var(--amber); }
-.scatter .self { fill: var(--teal); stroke: #061014; stroke-width: 1.5; }
-.scatter .grid { stroke: #16222e; stroke-width: 1; }
-
-.peers { width: 100%; border-collapse: collapse; font: 10.5px var(--mono); margin-top: 8px; }
-.peers th { color: var(--dim); font-weight: 500; text-align: right; padding: 0 0 3px 8px; font-family: var(--sans); font-size: 9px; letter-spacing: .08em; text-transform: uppercase; }
-.peers th:first-child, .peers td:first-child { text-align: left; padding-left: 0; }
-.peers td { text-align: right; padding: 3px 0 3px 8px; border-top: 1px solid var(--line-soft); }
-.peers td:first-child { font-family: var(--sans); color: var(--ink); }
 
 .steps { margin: 0; padding: 0; list-style: none; counter-reset: step; }
 .steps li { counter-increment: step; position: relative; padding: 6px 0 6px 26px; border-top: 1px solid var(--line-soft); font-size: 11px; color: #c3d3e1; }
@@ -237,8 +202,6 @@ table.board tbody tr:focus-visible { outline: 1px solid var(--teal); outline-off
 .btns button:hover { color: var(--ink); border-color: var(--teal); }
 .seg { display: flex; gap: 3px; }
 .seg button.on { background: var(--teal); border-color: var(--teal); color: #061014; }
-.preset { align-self: center; font: 10px var(--mono); color: var(--teal); border: 1px dashed rgba(79, 209, 197, .5); border-radius: 4px; padding: 4px 8px; }
-.preset:hover { background: rgba(79, 209, 197, .08); }
 
 /* ---------- grid tables (model, detail) ---------- */
 .cols.three { grid-template-columns: 1.02fr 1.18fr 1fr; }
@@ -250,16 +213,10 @@ table.board tbody tr:focus-visible { outline: 1px solid var(--teal); outline-off
 .grid td { text-align: right; padding: 2.5px 0 2.5px 8px; border-top: 1px solid var(--line-soft); white-space: nowrap; }
 .grid th.left, .grid td.left { text-align: left; padding-left: 0; }
 .grid td.left { color: var(--ink); }
-.grid td.why { color: var(--dim); font-size: 9.5px; white-space: normal; }
-.grid tr.ref td { color: var(--teal); }
-.grid.sens td { font-size: 11px; }
 .grid.sens td.keep { background: rgba(111, 208, 140, .08); }
 .rule { margin-top: 8px; padding: 8px 10px; background: #0b121a; border: 1px solid var(--line-soft); border-left: 2px solid var(--amber); border-radius: 4px; color: var(--muted); font-size: 10.5px; line-height: 1.55; }
 .rule b { color: var(--ink); font-weight: 600; }
 .panel .note { color: var(--dim); font-size: 9.5px; line-height: 1.45; margin-top: 5px; }
-.peers th:first-child, .peers td:first-child { text-align: left; }
-.peers tr.me td { color: var(--teal); }
-.preset { flex-shrink: 0; }
 .never { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
 .nv { background: var(--panel-2); border: 1px solid var(--line-soft); border-radius: 4px; padding: 6px 8px 7px; }
 .nv b { font: 600 16px var(--mono); color: var(--teal); }
@@ -267,8 +224,25 @@ table.board tbody tr:focus-visible { outline: 1px solid var(--teal); outline-off
 .nv em { display: block; font: 400 9.5px/1.35 var(--sans); font-style: normal; color: var(--dim); margin: 4px 0 3px; }
 .nv p { font: 9.5px/1.4 var(--mono); color: var(--muted); }
 
+/* ---------- proof card, tiers, formula, command ---------- */
+.proof { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; margin-bottom: 9px; }
+.stat { background: var(--panel); border: 1px solid var(--line); border-radius: 5px; padding: 6px 9px 7px; }
+.stat span { display: block; font-size: 8.5px; letter-spacing: .1em; text-transform: uppercase; color: var(--dim); }
+.stat b { display: block; font: 600 16px/1.25 var(--mono); color: var(--ink); }
+.stat b.keep { color: var(--green); }
+.stat em { display: block; font: 9px/1.35 var(--mono); font-style: normal; color: var(--muted); }
+.tier { font: 600 9px var(--sans); letter-spacing: .06em; text-transform: uppercase; padding: 1px 5px; border-radius: 3px; border: 1px solid; white-space: nowrap; }
+.t-now { color: var(--green); border-color: rgba(111, 208, 140, .45); background: rgba(111, 208, 140, .1); }
+.t-mid { color: var(--amber); border-color: rgba(242, 179, 92, .45); background: rgba(242, 179, 92, .1); }
+.t-skip { color: var(--dim); border-color: var(--line); background: #0c131b; }
+.formula { margin: 0 0 7px; padding: 6px 10px; background: #0b121a; border: 1px solid var(--line-soft); border-left: 2px solid var(--teal); border-radius: 4px; color: var(--muted); font: 10.5px/1.5 var(--mono); }
+.formula b { color: var(--ink); font-weight: 600; }
+.cmd { margin-top: 6px; padding: 7px 9px; background: #070b10; border: 1px solid var(--line); border-radius: 4px; color: var(--teal); font: 9.5px/1.5 var(--mono); word-break: break-all; }
+.grid.mt { margin-top: 8px; }
+.queue { margin-top: 10px; }
+
 @media (max-width: 1180px) {
-  .evidence { grid-template-columns: 1fr 1fr; }
+  .proof { grid-template-columns: repeat(3, 1fr); }
   .never { grid-template-columns: 1fr 1fr; }
   .verify { grid-template-columns: repeat(3, 1fr); }
   .cols, .cols.three, .cols.mcols { grid-template-columns: 1fr; }
