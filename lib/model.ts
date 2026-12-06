@@ -93,6 +93,15 @@ export interface ValueModel {
   guard: string;
   note: string;
 }
+export interface OddsHedge {
+  lambda: number;
+  grid: number[];
+  brier: number; auc: number;
+  deltaBrier: number; deltaAuc: number;
+  verdict: 'adopted' | 'rejected';
+  simple: string;
+  beta: number[];
+}
 export interface OddsModel {
   tvlCuts: number[]; ageCuts: number[]; cats: string[]; chainNames: string[];
   beta: number[]; names: string[]; l2: number; l2Grid: number[];
@@ -102,6 +111,7 @@ export interface OddsModel {
   reliability: ReliabilityBin[];
   admission: OddsAdmissionRow[];
   placebo: { deltaBrier: number; deltaRmse: number; bar: number; verdict: 'admitted' | 'rejected' };
+  hedge: OddsHedge;
   note: string;
 }
 export interface WalkCheck {
@@ -206,7 +216,7 @@ export const FARM: FarmConstants = Object.freeze({
   kill_tvl_drop_pct: 35, kill_drawdown_pct: 35, step_count: 8,
   hurdle_per_hour: 25, marginal_per_hour: 10, carry_pct: 4.3,
 });
-export const MODEL_VERSION = 'radar-10';
+export const MODEL_VERSION = 'radar-11';
 const DAY = 86_400_000;
 const clamp = (n: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, n));
 const round = (n: number, d: number): number => { const f = 10 ** d; return Math.round(n * f) / f; };
@@ -860,6 +870,73 @@ function fitOdds(snapshot: Snapshot): OddsModel {
   const cvAuc = aucOf(oof.map((p, i) => ({ score: p, y: y[i]! })));
   const twoFoldRmse = twoFoldOdds(X, y, l2);
 
+  // §5 hedge re-test: average the fitted logit with the parsimonious TVL-only logit.
+  // Same outer split and same inner 3-fold rule as the headline above; lambda = 0 is the shipped
+  // model, so the hedge ships only if it lowers Brier and raises AUC on the identical held-out rows.
+  // lambda is picked on the inner folds of each training part, never on the held-out rows.
+  const XSimple = rows.map(p => oddsFeatures(p, snapshot.as_of, spec, new Set<OddsBlock>(['tvl'])));
+  const hedgeGrid = [0, 0.1, 0.2, 0.3, 0.5];
+  const hedgeErr = hedgeGrid.map(() => 0);
+  const innerOf = (f: number): { trIdx: number[]; teIdx: number[]; inner: number; full: number[]; simple: number[] } | null => {
+    const trIdx: number[] = [], teIdx: number[] = [];
+    for (let i = 0; i < y.length; i++) (i % MODEL.cv_folds === f ? teIdx : trIdx).push(i);
+    if (!teIdx.length || !trIdx.length) return null;
+    let inner = l2, innerBest = Infinity;
+    for (const cand of l2Grid) {
+      const m = cvOdds(trIdx.map(i => X[i]!), trIdx.map(i => y[i]!), cand, 3).brier;
+      if (m < innerBest - 1e-9) { innerBest = m; inner = cand; }
+    }
+    return { trIdx, teIdx, inner, full: [], simple: [] };
+  };
+  // pass 1: lambda is chosen on the inner folds of each training part, never on the held-out rows
+  for (let f = 0; f < MODEL.cv_folds; f++) {
+    const fold = innerOf(f);
+    if (!fold) continue;
+    const { trIdx, inner } = fold;
+    const innerFull = new Array<number>(trIdx.length).fill(0.5);
+    const innerSimple = new Array<number>(trIdx.length).fill(0.5);
+    for (let g = 0; g < 3; g++) {
+      const fitIdx: number[] = [], holdIdx: number[] = [];
+      for (let j = 0; j < trIdx.length; j++) (j % 3 === g ? holdIdx : fitIdx).push(j);
+      if (!fitIdx.length || !holdIdx.length) continue;
+      const bf = logitFit(fitIdx.map(j => X[trIdx[j]!]!), fitIdx.map(j => y[trIdx[j]!]!), inner);
+      const bs = logitFit(fitIdx.map(j => XSimple[trIdx[j]!]!), fitIdx.map(j => y[trIdx[j]!]!), l2);
+      for (const j of holdIdx) {
+        innerFull[j] = sigmoid(dot(bf, X[trIdx[j]!]!));
+        innerSimple[j] = sigmoid(dot(bs, XSimple[trIdx[j]!]!));
+      }
+    }
+    hedgeGrid.forEach((cand, gi) => {
+      hedgeErr[gi]! += mean(trIdx.map((i, j) => ((1 - cand) * innerFull[j]! + cand * innerSimple[j]! - y[i]!) ** 2));
+    });
+  }
+  let hedgeLambda = 0, hedgeBest = Infinity;
+  hedgeGrid.forEach((cand, gi) => {
+    if (hedgeErr[gi]! < hedgeBest - 1e-9) { hedgeBest = hedgeErr[gi]!; hedgeLambda = cand; }
+  });
+  // pass 2: the one chosen lambda is applied to every outer fold, on the identical split as the headline
+  const oofHedge = new Array<number>(y.length).fill(0.5);
+  for (let f = 0; f < MODEL.cv_folds; f++) {
+    const fold = innerOf(f);
+    if (!fold) continue;
+    const { trIdx, teIdx, inner } = fold;
+    const bFull = logitFit(trIdx.map(i => X[i]!), trIdx.map(i => y[i]!), inner);
+    const bSimple = logitFit(trIdx.map(i => XSimple[i]!), trIdx.map(i => y[i]!), l2);
+    for (const i of teIdx) {
+      oofHedge[i] = (1 - hedgeLambda) * sigmoid(dot(bFull, X[i]!)) + hedgeLambda * sigmoid(dot(bSimple, XSimple[i]!));
+    }
+  }
+  const hedgeBrier = mean(oofHedge.map((p, i) => (p - y[i]!) ** 2));
+  const hedgeAuc = aucOf(oofHedge.map((p, i) => ({ score: p, y: y[i]! })));
+  const hedge: OddsHedge = {
+    lambda: hedgeLambda, grid: hedgeGrid,
+    brier: round(hedgeBrier, 4), auc: round(hedgeAuc, 4),
+    deltaBrier: round(hedgeBrier - cvBrier, 4), deltaAuc: round(hedgeAuc - cvAuc, 4),
+    verdict: hedgeBrier < cvBrier - 1e-9 && hedgeAuc > cvAuc + 1e-9 ? 'adopted' : 'rejected',
+    simple: 'TVL quintile only',
+    beta: [],
+  };
+
   const beta = logitFit(X, y, l2, 40);
   const inFit = X.map(x => sigmoid(dot(beta, x)));
   const inBrier = mean(inFit.map((p, i) => (p - y[i]!) ** 2));
@@ -892,6 +969,10 @@ function fitOdds(snapshot: Snapshot): OddsModel {
     placebo: {
       deltaBrier: placeboRow.deltaBrier, deltaRmse: placeboRow.deltaRmse, bar: MODEL.min_gain,
       verdict: placeboRow.verdict === 'admitted' ? 'admitted' : 'rejected',
+    },
+    hedge: {
+      ...hedge,
+      beta: hedge.verdict === 'adopted' ? logitFit(XSimple, y, l2, 40).map(v => round(v, 6)) : [],
     },
     note: `Logistic regression on ${X[0]!.length} columns fitted to the ${y.length} snapshot protocols. Label: the protocol already has a traded token. Nested cross-validation (outer ${MODEL.cv_folds} folds, inner 3 folds choosing the ridge strength) is the headline; the ridge strength in the shipped coefficients is ${l2}.`,
   };
@@ -956,14 +1037,23 @@ function scoreWith(p: Protocol, asOf: string, value: ValueModel, odds: OddsModel
   const icpt = round(intercept, 4);
   const tb = round(tvlB, 4), ab = round(ageB, 4), gb = round(growthB, 4), cb = round(catB, 4), chb = round(chainB, 4);
   const logit = round(icpt + tb + ab + gb + cb + chb, 4);
-  const p1 = round(sigmoid(logit), 4);
+  let p1 = round(sigmoid(logit), 4);
+  let printed = logit;
+  // when the §5 hedge ships, the probability is the lambda-weighted average of the fitted logit and
+  // the TVL-only logit; the printed intercept absorbs the adjustment so the trace still sums to logit
+  if (odds.hedge?.verdict === 'adopted' && odds.hedge.beta.length) {
+    const xSimple = oddsFeatures(p, asOf, spec, new Set<OddsBlock>(['tvl']));
+    const blended = (1 - odds.hedge.lambda) * sigmoid(logit) + odds.hedge.lambda * sigmoid(dot(odds.hedge.beta, xSimple));
+    p1 = round(blended, 4);
+    printed = round(Math.log(p1 / (1 - p1)), 4);
+  }
   const implied = Math.max(1, Math.round(valueUsd * p1));
   return {
     age, value: valueUsd, odds: p1, implied,
     terms: {
       tvl_bin: tvlBin, age_bin: ageBin,
-      intercept: icpt, tvl_b: tb, age_b: ab, growth_b: gb, cat_b: cb, chain_b: chb,
-      logit,
+      intercept: round(icpt + (printed - logit), 4), tvl_b: tb, age_b: ab, growth_b: gb, cat_b: cb, chain_b: chb,
+      logit: printed,
     },
   };
 }
@@ -1487,6 +1577,7 @@ export function modelCard(radar: RadarData): string {
       padL(a.verdict === 'reference' ? '—' : signed(a.deltaRmse), 9) + '  ' + a.verdict);
   }
   out.push('', `placebo: delta Brier ${signed(O.placebo.deltaBrier)}, delta RMSE ${signed(O.placebo.deltaRmse)} -> ${O.placebo.verdict}`, '');
+  out.push(`hedge re-test: lambda ${O.hedge.lambda} averaging the fitted logit with the ${O.hedge.simple} logit, chosen on the inner folds of the same nested ${MODEL.cv_folds}-fold split -> Brier ${O.hedge.brier.toFixed(4)} (${signed(O.hedge.deltaBrier)}), AUC ${O.hedge.auc.toFixed(3)} (${signed(O.hedge.deltaAuc)}) -> ${O.hedge.verdict}; the shipped odds are the ${O.hedge.verdict === 'adopted' ? 'hedged' : 'unhedged'} fit.`, '');
 
   out.push('## Walk verification', '');
   out.push(`${W.rows} rows, max delta value ${W.max_value_delta}, max delta odds ${W.max_odds_delta}, max delta implied ${W.max_implied_delta}`);

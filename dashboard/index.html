@@ -9,11 +9,8 @@
 <body>
 <header class="top">
   <div class="brand">
-    <span class="mark">◉</span>
-    <div>
-      <h1>Token Radar</h1>
-      <p id="strap">Pre-token protocols ranked by modelled launch value</p>
-    </div>
+    <h1>Token Radar</h1>
+    <p id="strap">Pre-token protocols priced from TVL, ranked by modelled launch value</p>
   </div>
   <nav id="tabs" aria-label="Views"></nav>
   <div id="stamp" class="stamp"></div>
@@ -21,7 +18,7 @@
 <main id="app" aria-live="polite"></main>
 <footer class="foot">
   <span id="foot-left"></span>
-  <span>Snapshot only · no network calls · every number computed from the sealed input</span>
+  <span class="floor">Floor $50.00M TVL at snapshot — protocols below $50M TVL are not ranked</span>
 </footer>
 <script src="../data.js"></script>
 <script src="app.js"></script>

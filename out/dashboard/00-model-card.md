@@ -1,4 +1,4 @@
-# Token Radar radar-10 — model card
+# Token Radar radar-11 — model card
 
 snapshot 2026-11-14 · 758 protocols · 198 ranked · 416 live · 144 set aside
 
@@ -72,6 +72,8 @@ chain membership          52   0.1957  -0.0098   0.4494  -0.0122  admitted
 placebo (FNV-1a)          53   0.1958  +0.0001   0.4496  +0.0002  rejected
 
 placebo: delta Brier +0.0001, delta RMSE +0.0002 -> rejected
+
+hedge re-test: lambda 0 averaging the fitted logit with the TVL quintile only logit, chosen on the inner folds of the same nested 5-fold split -> Brier 0.1970 (+0.0000), AUC 0.763 (+0.0000) -> rejected; the shipped odds are the unhedged fit.
 
 ## Walk verification
 
