@@ -205,7 +205,7 @@ table.board tbody tr:focus-visible { outline: 1px solid var(--teal); outline-off
 
 /* ---------- grid tables (model, detail) ---------- */
 .cols.three { grid-template-columns: 1.02fr 1.18fr 1fr; }
-.cols.three.detail-top { grid-template-columns: 1.02fr 1fr 1.06fr; align-items: start; }
+.cols.three.detail-top { grid-template-columns: 1.32fr 1fr 1fr; align-items: start; }
 .stack { display: grid; gap: 10px; align-content: start; }
 .be-hero { display: flex; align-items: baseline; gap: 8px; padding: 2px 0 4px; }
 .be-hero b { font: 600 21px var(--mono); color: var(--teal); letter-spacing: -.02em; }
@@ -250,6 +250,28 @@ table.board tbody tr:focus-visible { outline: 1px solid var(--teal); outline-off
 .cmd { margin-top: 6px; padding: 7px 9px; background: #070b10; border: 1px solid var(--line); border-radius: 4px; color: var(--teal); font: 9.5px/1.5 var(--mono); word-break: break-all; }
 .grid.mt { margin-top: 8px; }
 .queue { margin-top: 10px; }
+
+/* ---------- detail: farm plan strip + compact proof card ---------- */
+.mt10 { margin-top: 10px; }
+.farm-top { display: grid; grid-template-columns: 1fr 366px; gap: 14px; align-items: start; }
+.steps.two { columns: 2; column-gap: 20px; }
+.steps.two li { break-inside: avoid; padding: 3px 0 3px 22px; font-size: 10px; line-height: 1.35; }
+.steps.two li::before { top: 4px; width: 15px; height: 15px; font: 8.5px/14px var(--mono); }
+.farm-wide .grid.gas { font-size: 9.5px; }
+.farm-wide .grid.gas td { padding: 1px 0 1px 8px; }
+.farm-wide .grid.gas th { padding-bottom: 2px; }
+.farm-wide .cost { margin-top: 6px; padding-top: 5px; font-size: 10px; }
+.farm-wide .note-box { margin-top: 6px; padding: 6px 8px; font-size: 9.5px; line-height: 1.4; }
+.proofcard .kv { display: flex; justify-content: space-between; gap: 10px; padding: 1.5px 0; border-top: 1px solid var(--line-soft); font: 9.5px var(--mono); }
+.proofcard .kv:first-of-type { border-top: 0; }
+.proofcard .kv span { color: var(--muted); font-family: var(--sans); font-size: 9.5px; }
+.proofcard .kv b { color: var(--ink); font-weight: 500; }
+.detail-top .proofcard .grid.adm { font-size: 9.5px; }
+.detail-top .proofcard .grid.adm td { padding: 1px 0 1px 6px; }
+.detail-top .proofcard .grid.adm th { padding: 0 0 2px 6px; }
+.detail-top .proofcard .grid.adm th.left { padding-left: 0; }
+.adm-split { display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px; margin-top: 8px; }
+.adm-split .grid.adm { margin-top: 0; }
 
 @media (max-width: 1180px) {
   .proof { grid-template-columns: repeat(3, 1fr); }

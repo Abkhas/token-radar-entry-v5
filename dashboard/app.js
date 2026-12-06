@@ -337,29 +337,25 @@ function bandPanel(r) {
 function modelProofCard(r) {
   const t = r.terms, C = V.coverage;
   const d = (x) => (x >= 0 ? '+' : '−') + Math.abs(x).toFixed(4);
-  return '<div class="panel"><h3>Model proof <span>fitted, not hardcoded</span></h3>' +
-    '<table class="grid"><thead><tr><th class="left">Value fit</th><th>Value</th></tr></thead><tbody>' +
-    '<tr><td class="left">intercept a</td><td>' + V.a.toFixed(4) + '</td></tr>' +
-    '<tr><td class="left">slope b on ln(TVL+1)</td><td>' + V.b.toFixed(4) + '</td></tr>' +
-    '<tr><td class="left">priced protocols n</td><td>' + V.n + '</td></tr>' +
-    '<tr><td class="left">RMSE in / 2-fold / wf</td><td>' + V.rmse.toFixed(4) + ' / ' + V.twoFoldRmse.toFixed(4) + ' / ' + V.wfRmse.toFixed(4) + '</td></tr>' +
-    '<tr><td class="left">bootstrap a ± sd</td><td>' + V.a.toFixed(4) + ' ± ' + V.bootstrap.a_sd.toFixed(4) + '</td></tr>' +
-    '<tr><td class="left">bootstrap b ± sd</td><td>' + V.b.toFixed(4) + ' ± ' + V.bootstrap.b_sd.toFixed(4) + '</td></tr>' +
-    '<tr><td class="left">value over ' + V.bootstrap.refits + ' refits</td><td>' + usd(V.bootstrap.value_lo) + ' – ' + usd(V.bootstrap.value_hi) + '</td></tr>' +
-    '<tr><td class="left">measured miss med / p90</td><td>×' + V.miss.median.toFixed(2) + ' / ×' + V.miss.p90.toFixed(2) + '</td></tr>' +
-    '</tbody></table>' +
-    '<table class="grid mt"><thead><tr><th class="left">Odds fit</th><th>Value</th></tr></thead><tbody>' +
-    '<tr><td class="left">Brier nested CV / base</td><td>' + O.cvBrier.toFixed(4) + ' / ' + O.baseBrier.toFixed(4) + '</td></tr>' +
-    '<tr><td class="left">AUC nested CV</td><td>' + O.cvAuc.toFixed(3) + '</td></tr>' +
-    '<tr><td class="left">columns / ridge L2</td><td>' + O.names.length + ' / ' + O.l2 + '</td></tr>' +
-    '<tr><td class="left">placebo Δ Brier</td><td>' + d(O.placebo.deltaBrier) + ' · ' + O.placebo.verdict + '</td></tr>' +
-    '</tbody></table>' +
-    '<table class="grid mt"><thead><tr><th class="left">Value admission</th><th>Δ 2-fold</th><th>Δ wf</th><th>Verdict</th></tr></thead><tbody>' +
-    V.admission.map((a) => '<tr' + (a.verdict === 'reference' ? ' class="ref"' : '') + '><td class="left">' + esc(a.term) + '</td><td>' +
-      (a.verdict === 'reference' ? '—' : d(a.deltaRmse)) + '</td><td>' +
-      (a.verdict === 'reference' ? '—' : d(a.deltaWf)) + '</td><td>' + verdictTag(a.verdict) + '</td></tr>').join('') +
-    '</tbody></table>' +
-    '<div class="note">Coverage against the stated 50 / 80: in-sample ' + C.inSample.band50 + ' / ' + C.inSample.band80 +
+  const kv = (k, v) => '<div class="kv"><span>' + k + '</span><b>' + v + '</b></div>';
+  return '<div class="panel proofcard"><h3>Model proof <span>fitted, not hardcoded</span></h3>' +
+    kv('value fit', 'a ' + V.a.toFixed(4) + ' · b ' + V.b.toFixed(4) + ' · n ' + V.n) +
+    kv('RMSE in / 2-fold / wf', V.rmse.toFixed(4) + ' / ' + V.twoFoldRmse.toFixed(4) + ' / ' + V.wfRmse.toFixed(4)) +
+    kv('bootstrap a ± sd · b ± sd', V.a.toFixed(4) + ' ± ' + V.bootstrap.a_sd.toFixed(4) + ' · ' + V.b.toFixed(4) + ' ± ' + V.bootstrap.b_sd.toFixed(4)) +
+    kv('value over ' + V.bootstrap.refits + ' refits', usd(V.bootstrap.value_lo) + ' – ' + usd(V.bootstrap.value_hi)) +
+    kv('measured miss med / p90', '×' + V.miss.median.toFixed(2) + ' / ×' + V.miss.p90.toFixed(2)) +
+    kv('odds Brier CV / base', O.cvBrier.toFixed(4) + ' / ' + O.baseBrier.toFixed(4)) +
+    kv('odds AUC · columns', O.cvAuc.toFixed(3) + ' · ' + O.names.length) +
+    kv('placebo Δ Brier', d(O.placebo.deltaBrier) + ' · ' + O.placebo.verdict) +
+    '<div class="adm-split">' +
+    [V.admission.slice(0, 6), V.admission.slice(6)].map((rows, half) =>
+      '<table class="grid adm"><thead><tr><th class="left">' + (half ? 'Value admission (cont.)' : 'Value admission') + '</th><th>Δ 2f</th><th>Δ wf</th><th>Verdict</th></tr></thead><tbody>' +
+      rows.map((a) => '<tr' + (a.verdict === 'reference' ? ' class="ref"' : '') + '><td class="left">' + esc(a.term) + '</td><td>' +
+        (a.verdict === 'reference' ? '—' : d(a.deltaRmse)) + '</td><td>' +
+        (a.verdict === 'reference' ? '—' : d(a.deltaWf)) + '</td><td>' + verdictTag(a.verdict) + '</td></tr>').join('') +
+      '</tbody></table>').join('') +
+    '</div>' +
+    '<div class="note">Coverage 50 / 80: in-sample ' + C.inSample.band50 + ' / ' + C.inSample.band80 +
     ', two-fold ' + C.twoFold.band50 + ' / ' + C.twoFold.band80 + ', walk-forward ' + C.walkForward.band50 +
     ' / ' + C.walkForward.band80 + ' (n=' + C.walkForward.n + ').</div>' +
     '<div class="note">This row: logit ' + t.logit.toFixed(4) + ' = ' + [t.intercept, t.tvl_b, t.age_b, t.growth_b, t.cat_b, t.chain_b].map(sgn).join(' + ').replace(/\+ −/g, '− ') + '.</div>' +
@@ -368,11 +364,11 @@ function modelProofCard(r) {
 }
 function stepsPanel(r, e) {
   const chain = r.chains[0] || 'its main chain';
-  return '<div class="panel"><h3>Farm plan <span>' + F.step_count + ' costed steps · gas priced on ' + esc(chain) + '</span></h3>' +
-    '<ol class="steps">' + r.farm_steps.map((s) => '<li>' + esc(s) + '</li>').join('') + '</ol>' +
-    '<table class="grid mt"><thead><tr><th class="left">Step</th><th>Chain</th><th>TX</th><th>Gas</th><th>Running</th></tr></thead><tbody>' +
-    (() => { let run = 0; return e.gas.map((g, i) => { run = r2(run + g); return '<tr><td class="left">' + (i + 1) + '</td><td>' + esc(chain) + '</td><td>' + e.tx[i] + '</td><td>$' + g.toFixed(2) + '</td><td>$' + run.toFixed(2) + '</td></tr>'; }).join(''); })() +
-    '</tbody></table>' +
+  return '<div class="panel farm-wide"><h3>Farm plan <span>' + F.step_count + ' costed steps · gas priced on ' + esc(chain) + '</span></h3>' +
+    '<div class="farm-top"><ol class="steps two">' + r.farm_steps.map((s) => '<li>' + esc(s) + '</li>').join('') + '</ol>' +
+    '<table class="grid gas"><thead><tr><th class="left">Step</th><th class="left">Chain</th><th>TX</th><th>Gas</th><th>Running</th></tr></thead><tbody>' +
+    (() => { let run = 0; return e.gas.map((g, i) => { run = r2(run + g); return '<tr><td class="left">' + (i + 1) + '</td><td class="left">' + esc(chain) + '</td><td>' + e.tx[i] + '</td><td>$' + g.toFixed(2) + '</td><td>$' + run.toFixed(2) + '</td></tr>'; }).join(''); })() +
+    '</tbody></table></div>' +
     '<div class="cost"><span>Ticket <b>$' + F.ticket_usd.toLocaleString('en-US') + '</b></span><span>Gas <b>$' + e.fees.toFixed(2) + '</b></span>' +
     '<span>Carry <b>$' + e.carry.toFixed(2) + '</b></span><span>Hours <b>' + e.hours.toFixed(2) + '</b></span>' +
     '<span>Gross <b>$' + e.gross.toFixed(2) + '</b></span><span>Net <b>$' + e.net.toFixed(2) + '</b></span>' +
@@ -438,16 +434,17 @@ function renderDetail() {
     '<div><b>$' + e.perHour.toFixed(2) + '</b><span>net $/hr</span></div>' +
     '<div><b>' + e.tier + '</b><span>verdict</span></div></div></div>' +
     proofStrip() +
-    '<div class="cols three detail-top">' +
-    modelProofCard(r) +
-    '<div class="stack">' + sensPanel(r, e) + breakEvenPanel(r, e) + '</div>' +
-    '<div class="stack"><div class="panel"><h3>Worked trace <span>snapshot → rank</span></h3>' + traceRows(r) + bandPanel(r) + '</div></div>' +
+    stepsPanel(r, e) +
+    '<div class="cols three detail-top mt10">' +
+    modelProofCard(r) + sensPanel(r, e) + breakEvenPanel(r, e) +
     '</div>' +
-    '<div class="cols">' + stepsPanel(r, e) + spotPanel() + '</div>' +
-    '<div class="panel wide"><h3>Why this rank</h3><div class="note-box">' +
+    '<div class="cols mt10">' +
+    '<div class="panel"><h3>Worked trace <span>snapshot → rank</span></h3>' + traceRows(r) + bandPanel(r) + '</div>' +
+    '<div class="stack">' + spotPanel() +
+    '<div class="panel"><h3>Why this rank</h3><div class="note-box">' +
     'The value fit prices this protocol at ' + usd(r.value_usd) + ' from TVL alone. The odds model discounts that by the chance it is already traded — ' +
     (r.odds * 100).toFixed(1) + '% here — because a protocol that already has a token is not a launch opportunity. The product is the implied value that sets the rank. ' +
-    '7-day change and days without a token enter only through the odds model, which is why they sit on every board row beside the implied value.</div></div>';
+    '7-day change and days without a token enter only through the odds model, which is why they sit on every board row beside the implied value.</div></div></div></div>';
 }
 
 /* ---------------- ledger ---------------- */
