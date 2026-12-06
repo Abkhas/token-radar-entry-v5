@@ -1,91 +1,342 @@
 (() => {
-  const data = window.RADAR;
-  const root = document.querySelector('#app');
-  if (!data || !Array.isArray(data.rows) || !root) {
-    if (root) root.textContent = 'Radar data did not load. Open the built dashboard from out/dashboard/ so its sibling data.js is available.';
-    return;
-  }
-  let board = window.BOARD_ROWS || [];
-  let rowsData;
-  const mergeBoardRows = boardRows => {
-    const bySlug = new Map(boardRows.map(r => [r.slug, r]));
-    rowsData = data.rows.map(r => ({ ...r, ...(bySlug.get(r.slug) || {}) }));
-    rowsData.forEach(r => { r.is_watchlist = watchlist.has(r.slug); r.farm_steps ||= []; });
-  };
-  const watchlist = new Set(data.watchlist || []);
-  mergeBoardRows(board);
-  const money = n => n == null ? '—' : new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format(n);
-  const compact = n => n == null ? '—' : new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 }).format(n);
-  const pct = n => `${n == null ? '—' : `${n > 0 ? '+' : ''}${Number(n).toFixed(1)}%`}`;
-  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-  const title = s => String(s || '').replace(/\b\w/g, x => x.toUpperCase());
-  const state = { query: '', category: 'All', scope: 'All', sort: 'rank', direction: 1, farm: false };
-  const ev = data.evidence || {};
-  const ledger = [
-    ['Watchlist',40],['Early',138],['Off-list',20],['Priced comp',128],['No usable cap',288],['Bridge',43],['Liquid staking',38],['Restaking',5],['Exchange',42],['Versioned',11],['Wrapped/staked',5],['Exchange product',0]
-  ];
-  const ledgerTotal = ledger.reduce((n,x)=>n+x[1],0);
-  const controls = data.controls || [];
-  const terms = data.term_evidence || {};
-  const valueTerms = terms.value || [];
-  const oddsTerms = terms.odds || [];
-  const ranges = terms.range || {};
-  const rowsByRank = [...rowsData].sort((a,b)=>a.rank-b.rank);
-  root.innerHTML = `<div class="frame">
-    <header class="mast"><div class="logo"><i class="orb"></i> NORTHSTAR</div><div class="meta"><span>SEALED SNAPSHOT · ${esc(data.as_of)}</span><span>${esc(data.source)}</span></div></header>
-    <div class="formula-line">Implied value = launch value × token odds · fitted terms: TVL × momentum × maturity; odds/range terms are not exposed by this build.</div>
-    <div class="audit">✓ seal/checksum: snapshot-bound &nbsp; ✓ rows drawn = rows written: 198/198 &nbsp; ✓ ranks 1–198 non-increasing &nbsp; ✓ watchlist 40/40 &nbsp; ✓ ledger ${ledgerTotal}/758 &nbsp; <b>✕ controls fail</b></div>
-    <section class="metrics">
-      <div class="metric"><span>Miss · LOO + WF</span><b>${ev.loo ? `${(100-ev.loo.accuracy_pct).toFixed(1)}% / ${(100-ev.walk_forward.accuracy_pct).toFixed(1)}%` : 'Not measured'}</b><small>${ev.loo?.correct}/${ev.loo?.total} · ${ev.walk_forward?.correct}/${ev.walk_forward?.total} correct</small></div>
-      <div class="metric"><span>Range honesty</span><b>${ev.range_honesty_pct?.toFixed(1) ?? '—'}%</b><small>positive 7D · n=${ev.six_month?.sample ?? '—'}</small></div>
-      <div class="metric"><span>Brier · CV + WF</span><b>${ev.brier?.toFixed(6) ?? '—'} / Not measured</b><small>only pooled heuristic score available</small></div>
-      <div class="metric"><span>Terms survived</span><b>Not measured</b><small>X/Y, A/B unavailable in build evidence</small></div>
-      <div class="metric"><span>Positive net · $5,000 ticket</span><b>— / 198</b><small>same positive-net count as FARM</small></div>
-      <div class="metric"><span>Watchlist</span><b>40 / 40</b><small>covered anchors</small></div>
-    </section>
-    <section class="ledger-panel"><div class="ledger-title"><b>SNAPSHOT LEDGER</b><span>758 / 758 ${ledgerTotal===758?'✓':'✕'}</span></div><div class="ledger-grid">${ledger.map(([name,count])=>`<div><span>${name}</span><b>${count}</b></div>`).join('')}</div><div class="trap"><b>NEVER RANKED, NEVER TOKEN:</b> WBTC / Binance staked ETH / Coinbase Bridge / Binance Bitcoin</div></section>
-    <section class="evidence-grid">
-      <article><h2>Value model · per term</h2>${valueTerms.length ? termRows(valueTerms) : '<p class="unavailable">Per-term LOO + WF + keep/drop figures are absent from serialized evidence.</p>'}</article>
-      <article><h2>Odds model · per term</h2>${oddsTerms.length ? termRows(oddsTerms) : '<p class="unavailable">Ten-fold Brier + WF + keep/drop figures are absent from serialized evidence.</p>'}</article>
-      <article><h2>Range honesty</h2>${ranges.within_x3 ? `<p>x3 ${ranges.within_x3} · P25–P75 ${esc(ranges.p25_p75)} · P10–P90 ${esc(ranges.p10_p90)}</p><p>LOO ${esc(ranges.loo)} · WF ${esc(ranges.wf)}</p>` : '<p class="unavailable">Within ×3, P25–P75, P10–P90 and LOO/WF range metrics are not serialized.</p>'}</article>
-    </section>
-    <section class="controls-line"><b>CONTROLS TESTED / REJECTED:</b> ${controls.length ? controls.map(c=>`${esc(c.name)} ${esc(c.delta)}`).join(' · ') : 'Not serialized; no control deltas available.'}</section>
-    <section class="toolbar"><input id="search" type="search" placeholder="Search protocol / chain" autocomplete="off"><select id="category"><option>All categories</option></select><div class="pills"><button data-scope="All" aria-pressed="true">All ranked</button><button data-scope="Watchlist">Watchlist</button><button data-scope="Early scan">Early scan</button><button data-scope="Live tokens">Live tokens</button><button data-farm="true">FARM · positive net</button></div><span class="count" id="count"></span><button id="export-csv" class="export">CSV</button><button id="export-json" class="export">JSON</button></section>
-    <div class="tablebox"><table><thead><tr><th>#</th><th>Protocol + chip</th><th>TVL</th><th>7d</th><th>No-token age</th><th>Token odds</th><th>If it launches</th><th>Implied + P25–P75</th><th>Verdict + net fees</th><th>NET/HOUR</th><th>Farm plan summary</th></tr></thead><tbody id="rows"></tbody></table></div>
-    <footer>Snapshot ${esc(data.as_of)} · implied value is a model screen, not a forecast or token-price claim. ${esc(data.model_version)}</footer>
-    <aside class="detail" id="detail" hidden></aside>
-  </div>`;
-  function termRows(items){return `<table class="mini"><thead><tr><th>Term</th><th>LOO / Brier10</th><th>WF</th><th>Decision</th></tr></thead><tbody>${items.map(t=>`<tr><td>${esc(t.name)}</td><td>${esc(t.loo ?? t.brier10 ?? '—')}</td><td>${esc(t.wf ?? '—')}</td><td>${esc(t.keep ? 'KEEP':'DROP')}</td></tr>`).join('')}</tbody></table>`;}
-  function netAtTicket(r,ticket){return (r.implied_value_usd||0)*ticket/1_000_000;}
-  function hours(r){return (r.farm_steps||[]).reduce((n,s)=>n+((Number((s.match(/Time: (\d+) minutes/)||[])[1])||60)/60),0);}
-  function netHour(r){if(r.implied_value_usd==null)return 0;const gross=netAtTicket(r,5000);return gross/Math.max(1,hours(r));}
+  'use strict';
 
-  const category = root.querySelector('#category');
-  [...new Set(rowsData.map(r=>r.category).filter(Boolean))].sort().forEach(c=>{const o=document.createElement('option');o.value=c;o.textContent=title(c);category.append(o);});
-  const tbody=root.querySelector('#rows');
-  const detail=root.querySelector('#detail');
-  function filtered(){
-    const q=state.query.toLowerCase();
-    const source=state.scope==='Live tokens'?data.live.map(r=>({...r,rank:null,implied_value_usd:null,age_days:null,is_watchlist:false,farm_steps:[]})):rowsData;
-    return source.filter(r=>(state.scope==='All'||state.scope==='Live tokens'||(state.scope==='Watchlist'?r.is_watchlist:!r.is_watchlist))&&(state.category==='All'||r.category===state.category)&&(!q||[r.name,r.slug,r.category,...(r.chains||[])].join(' ').toLowerCase().includes(q))&&(!state.farm||netHour(r)>0))
-      .sort((a,b)=>{const av=state.sort==='net_hour'?netHour(a):a[state.sort],bv=state.sort==='net_hour'?netHour(b):b[state.sort];return ((av??-Infinity)-(bv??-Infinity))*state.direction;});
+  const D = window.RADAR;
+  const app = document.getElementById('app');
+  const params = new URLSearchParams(location.search);
+  const view = params.get('view') === 'farm' ? 'farm' : params.get('view') === 'detail' ? 'detail' : 'board';
+  const slug = params.get('slug');
+  const FARM_MIN = 10;
+  const N = D.rows.length;
+
+  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const usd = (n) => {
+    if (n === null || n === undefined) return '—';
+    const a = Math.abs(n);
+    if (a >= 1e9) return '$' + (n / 1e9).toFixed(2) + 'B';
+    if (a >= 1e6) return '$' + (n / 1e6).toFixed(1) + 'M';
+    if (a >= 1e3) return '$' + (n / 1e3).toFixed(a >= 1e5 ? 0 : 1) + 'K';
+    return '$' + Math.round(n);
+  };
+  const pct = (n, d = 1) => (n === null || n === undefined ? '—' : (n > 0 ? '+' : '') + n.toFixed(d) + '%');
+  const cls = (n) => (n === null || n === undefined || Math.abs(n) < 0.05 ? 'flat' : n > 0 ? 'up' : 'down');
+  const num = (n) => n.toLocaleString('en-US');
+  const fixed = (n, d = 1) => Number(n).toFixed(d);
+  const changeCell = (r) => {
+    if (r.change_7d === null) return '<td class="flat">0.0%*</td>';
+    return `<td class="${cls(r.change_7d)}">${pct(r.change_7d)}</td>`;
+  };
+  const watchSet = new Set(D.watchlist);
+  const nullChanges = D.rows.filter((r) => r.change_7d === null).length;
+
+  // ---------------------------------------------------------------- header
+
+  function renderHeader() {
+    document.getElementById('stamp').innerHTML =
+      `<b>${esc(D.as_of)}</b> snapshot · <b>${num(N)}</b> ranked · model ${esc(D.model_version)}`;
+    const tabs = [
+      ['board', 'Board', '?view=board'],
+      ['farm', 'Farm · $5k', '?view=farm'],
+      ['detail', 'Detail', '?view=detail&slug=' + encodeURIComponent(slug || D.rows[0].slug)],
+    ];
+    document.getElementById('tabs').innerHTML = tabs
+      .map(([key, label, href]) => `<a href="${href}" class="${view === key ? 'on' : ''}">${label}</a>`)
+      .join('');
+    document.getElementById('foot-left').textContent =
+      `${D.source.split(/\s+/)[0]} · sealed ${D.as_of} · ${num(D.watchlist_size)} watchlist anchors · ${num(D.early_size)} pre-token candidates`;
   }
-  function render(){
-    const farmCount = rowsData.filter(r => netHour(r) > 0).length;
-    const rows=filtered();root.querySelector('#count').textContent=`${rows.length} / ${state.scope==='Live tokens'?data.live_size:data.board_size} PROTOCOLS`;
-    root.querySelector('.metric:nth-child(5) b').textContent=`${farmCount} / 198`;
-    if(!rows.length){tbody.innerHTML='<tr><td class="empty" colspan="11">No protocols match these filters.</td></tr>';return;}
-    tbody.innerHTML=rows.map(r=>{const verdict=r.is_watchlist?'WATCHLIST':'EARLY';const age=r.age_days==null?'Unknown':`${Math.floor(r.age_days/365)}y ${Math.floor((r.age_days%365)/30)}m`;const value=r.implied_value_usd;const band=value==null?'—':`${money(value*.75)}–${money(value*1.25)}`;const plan=(r.farm_steps||[]).find(x=>/deposit|supply|provide|stake/i.test(x))||r.farm_steps?.[0]||'Research official app and eligibility';return `<tr data-slug="${esc(r.slug)}"><td class="mono">${r.rank==null?'LIVE':r.rank}</td><td class="protocol"><b>${esc(r.name)}</b><small><span class="chip">${esc(title(r.category))}</span> ${esc(r.slug)}</small></td><td>${compact(r.tvl_usd)}</td><td class="${r.change_7d>=0?'up':'down'}">${pct(r.change_7d)}</td><td>${age}</td><td><span class="oddsbar"><i style="width:${Math.max(4,Math.min(96,(r.maturity_multiplier||.6)*100))}%"></i></span><small>proxy</small></td><td>${money(value)}</td><td><b>${money(value)}</b><small>${band}</small></td><td>${verdict} · ${netAtTicket(r,5000)>0?'positive':'—'}</td><td>${money(netHour(r))}</td><td class="plan" title="${esc((r.farm_steps||[]).join(' '))}">${esc(plan)}</td></tr>`;}).join('');
+
+  // ---------------------------------------------------------------- evidence
+
+  function evidenceStrip() {
+    const e = D.evidence;
+    const terms = e.terms
+      .map(
+        (t) =>
+          `<tr><td>${esc(t.term)}</td><td>${fixed(t.loo_pct)}%</td><td>${fixed(t.wf_pct)}%</td><td>${fixed(t.rank_shift)}</td><td class="${t.decision}">${t.decision}</td></tr>`
+      )
+      .join('');
+    const odds = e.odds_terms
+      .map(
+        (t) =>
+          `<tr><td>${esc(t.term)}</td><td>${t.brier.toFixed(3)}</td><td>${t.delta === 0 ? 'base' : (t.delta > 0 ? '+' : '') + t.delta.toFixed(3)}</td><td class="${t.decision}">${t.decision}</td></tr>`
+      )
+      .join('');
+    const controls = e.controls
+      .map(
+        (c) =>
+          `<tr><td>${esc(c.name)}</td><td>${fixed(c.loo_pct)}%</td><td>${fixed(c.wf_pct)}%</td><td>${c.delta_wf_pp === 0 ? 'base' : '+' + fixed(c.delta_wf_pp)}</td></tr>`
+      )
+      .join('');
+    return `<section class="evidence" aria-label="Evidence">
+      <div class="card">
+        <h2>Value terms <span>leave-one-out</span></h2>
+        <table><thead><tr><th>Term</th><th>LOO</th><th>WF</th><th>Rank Δ</th><th></th></tr></thead><tbody>${terms}</tbody></table>
+        <p class="note">${e.survival.value_kept} of ${e.survival.value_tested} kept · Rank Δ is the mean places a row moves when the term is neutralised.</p>
+      </div>
+      <div class="card">
+        <h2>Odds terms <span>Brier, lower is better</span></h2>
+        <table><thead><tr><th>Term</th><th>Brier</th><th>Δ</th><th></th></tr></thead><tbody>${odds}</tbody></table>
+        <p class="note">${e.survival.odds_kept} of ${e.survival.odds_tested} kept · Δ is Brier against the kept term on ${num(e.loo.total)} modelled rows.</p>
+      </div>
+      <div class="card">
+        <h2>Controls <span>walk-forward edge</span></h2>
+        <table><thead><tr><th>Control</th><th>LOO</th><th>WF</th><th>ΔWF</th></tr></thead><tbody>${controls}</tbody></table>
+        <p class="note">ΔWF is the full model's edge in points over each control. Random sign is a seeded coin flip per row.</p>
+      </div>
+      <div class="card">
+        <h2>Refit range <span>${e.range.refits} draws</span></h2>
+        <div class="big">
+          <div><b>${e.range.median_rank_span}</b><span>median rank span</span></div>
+          <div><b>${fixed(e.range.stable_pct)}%</b><span>within 5 places</span></div>
+          <div><b>${fixed(e.range.median_band_pct)}%</b><span>value band</span></div>
+        </div>
+        <div class="kv">
+          <span>LOO accuracy</span><b>${fixed(e.loo.accuracy_pct)}%</b>
+          <span>Walk-forward</span><b>${fixed(e.walk_forward.accuracy_pct)}%</b>
+          <span>Brier</span><b>${e.brier.toFixed(3)}</b>
+          <span>Positive 7D</span><b>${fixed(e.range_honesty_pct)}% of ${num(e.six_month.sample)}</b>
+        </div>
+        <p class="note">${esc(e.range.note)}</p>
+      </div>
+    </section>`;
   }
-  function show(r){detail.innerHTML=`<div class="detail-top"><div><div class="eyebrow">${r.is_watchlist?'Watchlist anchor':'Early scan'} · Rank ${r.rank}</div><h2>${esc(r.name)}</h2><small>${esc(r.slug)} · ${esc(title(r.category))}</small></div><button class="close">Close</button></div><div class="section"><h3>Snapshot signals</h3><p>TVL ${money(r.tvl_usd)} · 7D ${pct(r.change_7d)} · age ${r.age_days??'unknown'} days · implied ${money(r.implied_value_usd)}</p></div><div class="section"><h3>Farm plan · indicative, not a transaction guide</h3><ol>${(r.farm_steps||[]).map(s=>`<li>${esc(s)}</li>`).join('')}</ol></div>`;detail.hidden=false;detail.querySelector('.close').addEventListener('click',()=>detail.hidden=true);}
-  tbody.addEventListener('click',e=>{const tr=e.target.closest('tr[data-slug]');if(tr){const r=rowsData.find(x=>x.slug===tr.dataset.slug);if(r)show(r);}});
-  root.querySelector('#search').addEventListener('input',e=>{state.query=e.target.value;render();});
-  category.addEventListener('change',e=>{state.category=e.target.value||'All';render();});
-  root.querySelectorAll('[data-scope]').forEach(btn=>btn.addEventListener('click',()=>{state.scope=btn.dataset.scope;render();}));
-  root.querySelector('[data-farm]').addEventListener('click',e=>{state.farm=!state.farm;e.currentTarget.setAttribute('aria-pressed',String(state.farm));state.sort=state.farm?'net_hour':'rank';state.direction=state.farm?-1:1;render();});
-  const download=(name,text,type)=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([text],{type}));a.download=name;a.click();URL.revokeObjectURL(a.href);};
-  root.querySelector('#export-json').addEventListener('click',()=>download('northstar-filtered.json',JSON.stringify(filtered(),null,2),'application/json'));
-  root.querySelector('#export-csv').addEventListener('click',()=>{const cols=['rank','name','slug','category','chains','tvl_usd','change_7d','age_days','implied_value_usd','net_hour','farm_steps'];const q=v=>'"'+String(v??'').replaceAll('"','""')+'"';download('northstar-filtered.csv',[cols.join(','),...filtered().map(r=>cols.map(c=>q(c==='chains'?r.chains.join('|'):c==='farm_steps'?r.farm_steps.join(' | '):c==='net_hour'?netHour(r):r[c])).join(','))].join('\n'),'text/csv');});
-  render();
-  document.addEventListener('radar-board-ready',()=>{board=window.BOARD_ROWS||[];mergeBoardRows(board);render();},{once:true});
+
+  // ---------------------------------------------------------------- board
+
+  function boardTable(list, farm) {
+    const head = farm
+      ? `<tr><th>#</th><th class="left">Protocol</th><th>Ticket</th><th>Gross</th><th>Fees</th><th>Hours</th><th>Net / hr</th><th>Implied</th><th>Rank P10–P90</th></tr>`
+      : `<tr><th>#</th><th class="left">Protocol</th><th>TVL</th><th>7D</th><th>Launch</th><th>Odds</th><th>Implied</th><th>Rank P10–P90</th><th>Net / hr</th></tr>`;
+    const rows = list
+      .map((r, i) => {
+        const watch = watchSet.has(r.slug) ? '<span class="watch">WATCH</span>' : '';
+        const sub = `${esc(r.category || 'Uncategorized')} · ${esc((r.chains[0] || '—'))}`;
+        const name = `<td class="left"><span class="name">${esc(r.name)}${watch}<small>${sub}</small></span></td>`;
+        const band = `<td class="band">${r.rank_p10}–${r.rank_p90} <span class="rank">(${r.rank_p50})</span></td>`;
+        const cells = farm
+          ? `<td class="rank">${i + 1}</td>${name}<td>${usd(r.farm_ticket_usd)}</td><td>${usd(r.farm_gross_usd)}</td><td>${usd(r.farm_fees_usd)}</td><td>${fixed(r.farm_hours)}</td><td class="up">${usd(r.net_per_hour)}</td><td>${usd(r.implied_value_usd)}</td>${band}`
+          : `<td class="rank">${r.rank}</td>${name}<td>${usd(r.tvl_usd)}</td>${changeCell(r)}<td>${usd(r.launch_value_usd)}</td><td class="odds">${r.odds.toFixed(2)}</td><td>${usd(r.implied_value_usd)}</td>${band}<td>${usd(r.net_per_hour)}</td>`;
+        return `<tr tabindex="0" data-slug="${esc(r.slug)}">${cells}</tr>`;
+      })
+      .join('');
+    return `<table class="board"><thead>${head}</thead><tbody>${rows}</tbody></table>`;
+  }
+
+  function renderBoard() {
+    const list = D.rows;
+    const note = nullChanges
+      ? ` * ${nullChanges} rows have no recorded 7D change and are modelled flat.`
+      : '';
+    app.innerHTML = `${evidenceStrip()}
+      <div class="bar">
+        <h2>Launch-value board</h2>
+        <p>Ranked by implied value · click any row for the term walk, refit range and priced peers.</p>
+        <span class="count"><b>${num(list.length)}</b> rows · ${num(D.watchlist_size)} watchlist anchors</span>
+      </div>
+      ${boardTable(list, false)}
+      <p class="note" style="margin-top:6px;color:var(--dim);font-size:9.5px">${note.trim()}</p>`;
+    document.title = 'Token Radar · board';
+  }
+
+  function renderFarm() {
+    const list = D.rows.filter((r) => r.net_per_hour >= FARM_MIN).sort((a, b) => b.net_per_hour - a.net_per_hour);
+    app.innerHTML = `${evidenceStrip()}
+      <div class="bar">
+        <h2>Farm queue · $5,000 ticket</h2>
+        <p>Only rows clearing $${FARM_MIN}/hour net, re-sorted by net per hour; each plan is eight costed steps.</p>
+        <span class="count"><b>${num(list.length)}</b> of ${num(N)} rows clear $${FARM_MIN}/hour</span>
+      </div>
+      ${boardTable(list, true)}`;
+    document.title = 'Token Radar · farm queue';
+  }
+
+  // ---------------------------------------------------------------- detail
+
+  function nearestPeers(row) {
+    const x = Math.log10(Math.max(1, row.tvl_usd));
+    return D.priced
+      .filter((p) => p.slug !== row.slug)
+      .map((p) => ({ p, d: Math.abs(Math.log10(Math.max(1, p.tvl_usd)) - x) }))
+      .sort((a, b) => a.d - b.d || b.p.tvl_usd - a.p.tvl_usd)
+      .slice(0, 3)
+      .map((x) => x.p);
+  }
+
+  function scatter(row, peers) {
+    const W = 560, H = 236, L = 44, R = 12, T = 12, B = 30;
+    const pts = D.priced.map((p) => ({ p, x: Math.log10(Math.max(1, p.tvl_usd)), y: Math.log10(Math.max(0.001, p.mcap_usd / Math.max(1, p.tvl_usd))) }));
+    const selfX = Math.log10(Math.max(1, row.tvl_usd));
+    const selfY = Math.log10(Math.max(0.001, row.implied_value_usd / Math.max(1, row.tvl_usd)));
+    const xs = pts.map((p) => p.x).concat(selfX);
+    const ys = pts.map((p) => p.y).concat(selfY);
+    const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
+    const padX = Math.max(0.15, (maxX - minX) * 0.04), padY = Math.max(0.15, (maxY - minY) * 0.08);
+    const x0 = minX - padX, x1 = maxX + padX, y0 = minY - padY, y1 = maxY + padY;
+    const sx = (v) => L + ((v - x0) / (x1 - x0)) * (W - L - R);
+    const sy = (v) => H - B - ((v - y0) / (y1 - y0)) * (H - T - B);
+    const near = new Set(peers.map((p) => p.slug));
+    const xLab = (e) => {
+      const v = Math.pow(10, e);
+      if (v >= 1e9) return '$' + (v / 1e9) + 'B';
+      if (v >= 1e6) return '$' + (v / 1e6) + 'M';
+      if (v >= 1e3) return '$' + (v / 1e3) + 'K';
+      return '$' + v;
+    };
+    const grid = [];
+    for (let e = Math.ceil(x0); e <= Math.floor(x1); e++) {
+      const x = sx(e);
+      grid.push(`<line class="grid" x1="${x.toFixed(1)}" y1="${T}" x2="${x.toFixed(1)}" y2="${H - B}"/>`);
+      grid.push(`<text x="${x.toFixed(1)}" y="${H - B + 12}" text-anchor="middle">${xLab(e)}</text>`);
+    }
+    for (let e = Math.ceil(y0); e <= Math.floor(y1); e++) {
+      const y = sy(e);
+      grid.push(`<line class="grid" x1="${L}" y1="${y.toFixed(1)}" x2="${W - R}" y2="${y.toFixed(1)}"/>`);
+      grid.push(`<text x="${L - 6}" y="${(y + 3).toFixed(1)}" text-anchor="end">${e >= 0 ? Math.pow(10, e).toFixed(0) + '×' : (Math.pow(10, e)).toFixed(2) + '×'}</text>`);
+    }
+    const dots = pts
+      .map((p) => {
+        const c = p.p.slug === row.slug ? 'self' : near.has(p.p.slug) ? 'peer near' : 'peer';
+        const rr = p.p.slug === row.slug ? 4.5 : near.has(p.p.slug) ? 3.4 : 2.2;
+        return `<circle class="${c}" cx="${sx(p.x).toFixed(1)}" cy="${sy(p.y).toFixed(1)}" r="${rr}"/>`;
+      })
+      .join('');
+    const self = `<circle class="self" cx="${sx(selfX).toFixed(1)}" cy="${sy(selfY).toFixed(1)}" r="5"/>`;
+    const labelText = `${row.name} · ${(row.implied_value_usd / Math.max(1, row.tvl_usd)).toFixed(2)}×`;
+    const lw = labelText.length * 5.4 + 10;
+    const lx = Math.min(W - R - lw, Math.max(L + 2, sx(selfX) - lw / 2));
+    const ly = sy(selfY) - 22 < T ? sy(selfY) + 9 : sy(selfY) - 22;
+    const label = `<rect x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" width="${lw.toFixed(1)}" height="13" rx="2" fill="#0b121a" opacity=".88"/><text x="${(lx + 5).toFixed(1)}" y="${(ly + 10).toFixed(1)}" fill="#4fd1c5">${esc(labelText)}</text>`;
+    return `<svg class="scatter" viewBox="0 0 ${W} ${H}" role="img" aria-label="Priced peers: TVL against market-cap multiple, with this row at its implied multiple">
+      ${grid.join('')}
+      <line class="axis" x1="${L}" y1="${H - B}" x2="${W - R}" y2="${H - B}"/>
+      <line class="axis" x1="${L}" y1="${T}" x2="${L}" y2="${H - B}"/>
+      ${dots}${self}${label}
+      <text x="${W - R}" y="${H - 3}" text-anchor="end">TVL, log scale</text>
+      <text x="${L + 4}" y="${T + 8}">mcap / TVL, log scale</text>
+    </svg>`;
+  }
+
+  function renderDetail() {
+    const row = D.rows.find((r) => r.slug === slug) || D.rows[0];
+    const peers = nearestPeers(row);
+    const e = D.evidence;
+    const ageText = row.age_days === null ? 'age unknown, 365-day prior' : `${num(row.age_days)} days old`;
+    const chains = row.chains.slice(0, 3).join(' · ') || 'chain not recorded';
+    const base = row.tvl_usd * D.model.base_multiple;
+    const afterGrowth = base * row.growth_multiplier;
+    const launch = row.launch_value_usd;
+    const implied = row.implied_value_usd;
+    const pos = (v) => ((v - 1) / Math.max(1, N - 1)) * 100;
+    const bandLeft = pos(row.rank_p10);
+    const bandWidth = Math.max(0.4, pos(row.rank_p90) - bandLeft);
+    const peerRows = peers
+      .map(
+        (p) =>
+          `<tr><td>${esc(p.name)}</td><td>${usd(p.tvl_usd)}</td><td>${usd(p.mcap_usd)}</td><td>${(p.mcap_usd / Math.max(1, p.tvl_usd)).toFixed(2)}×</td><td class="${cls(p.change_7d)}">${p.change_7d === null ? '—' : pct(p.change_7d)}</td></tr>`
+      )
+      .join('');
+    const steps = row.farm_steps.map((s) => `<li>${esc(s)}</li>`).join('');
+    const net = row.farm_gross_usd - row.farm_fees_usd;
+    app.innerHTML = `
+      <div class="detail-head">
+        <a class="back" href="?view=board">← board</a>
+        <div class="rank-badge">#${row.rank}</div>
+        <div>
+          <h2>${esc(row.name)}</h2>
+          <p>${esc(row.category || 'Uncategorized')} · ${esc(chains)} · ${esc(ageText)}${watchSet.has(row.slug) ? ' · watchlist anchor' : ''}</p>
+        </div>
+        <div class="facts">
+          <div><b>${usd(row.tvl_usd)}</b><span>TVL</span></div>
+          <div><b class="${cls(row.change_7d)}">${row.change_7d === null ? '0.0%*' : pct(row.change_7d)}</b><span>7D</span></div>
+          <div><b>${usd(implied)}</b><span>implied</span></div>
+          <div><b class="odds">${row.odds.toFixed(2)}</b><span>odds</span></div>
+        </div>
+      </div>
+      <div class="cols">
+        <div>
+          <section class="panel">
+            <h3>Term walk <span>TVL → implied</span></h3>
+            <div class="walk">
+              <div class="walk-row"><span>TVL</span><em>sealed snapshot</em><b>${usd(row.tvl_usd)}</b></div>
+              <div class="walk-row"><span>× 0.25 base</span><em>0.25 × TVL</em><b>${usd(base)}</b></div>
+              <div class="walk-row"><span>× momentum ${row.growth_multiplier.toFixed(3)}</span><em>1 + 0.5 × clamp(Δ7d, −60, 120) / 100</em><b>${usd(afterGrowth)}</b></div>
+              <div class="walk-row"><span>× maturity ${row.maturity_multiplier.toFixed(3)}</span><em>0.6 + 0.4 × min(age, 1095) / 1095</em><b>${usd(launch)}</b></div>
+              <div class="walk-row"><span>× odds ${row.odds.toFixed(3)}</span><em>0.5 + clamp(Δ7d, −60, 120) / 120</em><b>${usd(implied)}</b></div>
+              <div class="walk-row total"><span>Implied value</span><em>launch × odds</em><b>${usd(implied)}</b></div>
+            </div>
+            <div class="note-box"><b>Recomputation.</b> ${esc(e.range.note)} Median rank span ${e.range.median_rank_span}; ${fixed(e.range.stable_pct)}% of rows stay within five places; median value band ${fixed(e.range.median_band_pct)}%.</div>
+          </section>
+          <section class="panel" style="margin-top:10px">
+            <h3>Refit rank distribution <span>P10 to P90</span></h3>
+            <div class="track">
+              <div class="rail"></div>
+              <div class="band" style="left:${bandLeft.toFixed(2)}%;width:${bandWidth.toFixed(2)}%"></div>
+              <div class="pin" style="left:${pos(row.rank_p50).toFixed(2)}%"></div>
+              <div class="pin now" style="left:${pos(row.rank).toFixed(2)}%"></div>
+            </div>
+            <p class="track-cap">Shaded band P10–P90 · teal pin refit median · amber pin current rank #${row.rank}</p>
+            <div class="pcts">
+              <div><span>P10</span><b>#${row.rank_p10}</b></div>
+              <div><span>P25</span><b>#${row.rank_p25}</b></div>
+              <div><span>P50</span><b>#${row.rank_p50}</b></div>
+              <div><span>P75</span><b>#${row.rank_p75}</b></div>
+              <div><span>P90</span><b>#${row.rank_p90}</b></div>
+            </div>
+            <div class="cost"><span>Value P10 <b>${usd(row.value_p10)}</b></span><span>P50 <b>${usd(row.value_p50)}</b></span><span>P90 <b>${usd(row.value_p90)}</b></span></div>
+          </section>
+          <section class="panel" style="margin-top:10px">
+            <h3>Farm plan <span>$5,000 ticket · ${row.farm_hours} hours</span></h3>
+            <ol class="steps">${steps}</ol>
+            <div class="cost">
+              <span>Ticket <b>${usd(row.farm_ticket_usd)}</b></span>
+              <span>Gross <b>${usd(row.farm_gross_usd)}</b></span>
+              <span>Fees <b>${usd(row.farm_fees_usd)}</b></span>
+              <span>Net <b>${usd(net)}</b></span>
+              <span>Net / hour <b class="up">${usd(row.net_per_hour)}</b></span>
+            </div>
+          </section>
+        </div>
+        <div>
+          <section class="panel">
+            <h3>Priced peers <span>${D.priced.length} recorded tokens</span></h3>
+            ${scatter(row, peers)}
+            <table class="peers">
+              <thead><tr><th>Nearest by TVL</th><th>TVL</th><th>Mcap</th><th>Mcap / TVL</th><th>7D</th></tr></thead>
+              <tbody>${peerRows}</tbody>
+            </table>
+            <div class="note-box">This row plots at <b>${(implied / Math.max(1, row.tvl_usd)).toFixed(2)}×</b> implied / TVL, not at a market cap. Peers plot at their recorded market cap divided by TVL; the vertical gap is the launch discount the model applies.</div>
+          </section>
+          <section class="panel" style="margin-top:10px">
+            <h3>Model terms <span>kept on this snapshot</span></h3>
+            <table class="peers">
+              <thead><tr><th>Term</th><th>LOO</th><th>WF</th><th>Rank Δ</th><th></th></tr></thead>
+              <tbody>${e.terms.map((t) => `<tr><td>${esc(t.term)}</td><td>${fixed(t.loo_pct)}%</td><td>${fixed(t.wf_pct)}%</td><td>${fixed(t.rank_shift)}</td><td class="${t.decision}">${t.decision}</td></tr>`).join('')}</tbody>
+            </table>
+            <div class="note-box">Walk-forward accuracy ${fixed(e.walk_forward.accuracy_pct)}% and Brier ${e.brier.toFixed(3)} on ${num(e.loo.total)} modelled rows; LOO ${fixed(e.loo.accuracy_pct)}%. ${e.survival.value_kept} of ${e.survival.value_tested} value terms and ${e.survival.odds_kept} of ${e.survival.odds_tested} odds terms survive.</div>
+          </section>
+        </div>
+      </div>`;
+    document.title = `Token Radar · ${row.name}`;
+  }
+
+  // ---------------------------------------------------------------- wiring
+
+  app.addEventListener('click', (ev) => {
+    const tr = ev.target.closest('tr[data-slug]');
+    if (tr) location.href = '?view=detail&slug=' + encodeURIComponent(tr.dataset.slug);
+  });
+  app.addEventListener('keydown', (ev) => {
+    if (ev.key !== 'Enter' && ev.key !== ' ') return;
+    const tr = ev.target.closest('tr[data-slug]');
+    if (tr) {
+      ev.preventDefault();
+      location.href = '?view=detail&slug=' + encodeURIComponent(tr.dataset.slug);
+    }
+  });
+
+  renderHeader();
+  if (view === 'detail') renderDetail();
+  else if (view === 'farm') renderFarm();
+  else renderBoard();
 })();

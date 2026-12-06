@@ -3,13 +3,27 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>NORTHSTAR | Early protocol intelligence</title>
+<title>Token Radar · pre-token value board</title>
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
+<header class="top">
+  <div class="brand">
+    <span class="mark">◉</span>
+    <div>
+      <h1>Token Radar</h1>
+      <p id="strap">Pre-token protocols ranked by modelled launch value</p>
+    </div>
+  </div>
+  <nav id="tabs" aria-label="Views"></nav>
+  <div id="stamp" class="stamp"></div>
+</header>
 <main id="app" aria-live="polite"></main>
+<footer class="foot">
+  <span id="foot-left"></span>
+  <span>Snapshot only · no network calls · every number computed from the sealed input</span>
+</footer>
 <script src="../data.js"></script>
-<script src="../board.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
