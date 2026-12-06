@@ -1,342 +1,515 @@
-(() => {
+/* Token Radar — dashboard. Reads window.RADAR from ../data.js. No network calls. */
+(function () {
   'use strict';
-
   const D = window.RADAR;
-  const app = document.getElementById('app');
-  const params = new URLSearchParams(location.search);
-  const view = params.get('view') === 'farm' ? 'farm' : params.get('view') === 'detail' ? 'detail' : 'board';
-  const slug = params.get('slug');
-  const FARM_MIN = 10;
-  const N = D.rows.length;
+  const F = D.farm;
+  const CAL = D.evidence.calibration;
+  const RANGE = D.evidence.range;
+  const LED = D.ledger;
 
-  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-  const usd = (n) => {
-    if (n === null || n === undefined) return '—';
+  const $ = s => document.querySelector(s);
+  const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const usd = n => {
+    if (n == null || !isFinite(n)) return '—';
     const a = Math.abs(n);
     if (a >= 1e9) return '$' + (n / 1e9).toFixed(2) + 'B';
-    if (a >= 1e6) return '$' + (n / 1e6).toFixed(1) + 'M';
+    if (a >= 1e6) return '$' + (n / 1e6).toFixed(a >= 1e8 ? 0 : 1) + 'M';
     if (a >= 1e3) return '$' + (n / 1e3).toFixed(a >= 1e5 ? 0 : 1) + 'K';
     return '$' + Math.round(n);
   };
-  const pct = (n, d = 1) => (n === null || n === undefined ? '—' : (n > 0 ? '+' : '') + n.toFixed(d) + '%');
-  const cls = (n) => (n === null || n === undefined || Math.abs(n) < 0.05 ? 'flat' : n > 0 ? 'up' : 'down');
-  const num = (n) => n.toLocaleString('en-US');
-  const fixed = (n, d = 1) => Number(n).toFixed(d);
-  const changeCell = (r) => {
-    if (r.change_7d === null) return '<td class="flat">0.0%*</td>';
-    return `<td class="${cls(r.change_7d)}">${pct(r.change_7d)}</td>`;
+  const pct = (n, d) => (n == null || !isFinite(n) ? '—' : n.toFixed(d == null ? 1 : d) + '%');
+  const money = n => (n < 0 ? '−$' + Math.abs(n).toFixed(2) : '$' + n.toFixed(2));
+  const sgn = n => (n > 0 ? 'up' : n < 0 ? 'down' : 'flat');
+
+  /* ---------------- state ---------------- */
+  const S = {
+    view: 'board', slug: null, q: '', cat: '', chain: '', tier: '', drop: 10, hold: 30,
+    minNet: 0, sort: 'rank', bucket: 'all', status: 'all', preset: '',
   };
-  const watchSet = new Set(D.watchlist);
-  const nullChanges = D.rows.filter((r) => r.change_7d === null).length;
+  (function parse() {
+    const raw = (location.hash || '').replace(/^#/, '') || (location.search || '').replace(/^\?/, '');
+    const p = new URLSearchParams(raw);
+    const g = (k, d) => (p.has(k) ? p.get(k) : d);
+    S.view = g('view', 'board');
+    S.slug = g('slug', null);
+    S.q = g('q', '');
+    S.cat = g('cat', '');
+    S.chain = g('chain', '');
+    S.tier = g('tier', '');
+    S.drop = Number(g('drop', 10)) || 10;
+    S.hold = Number(g('hold', 30)) || 30;
+    S.minNet = Number(g('minNet', 0)) || 0;
+    S.sort = g('sort', 'rank');
+    S.bucket = g('bucket', 'all');
+    S.status = g('status', 'all');
+    if (g('preset', '') === 'farm') { S.preset = 'farm'; S.minNet = 10; S.sort = 'net'; }
+    if (!['board', 'ledger', 'live', 'model', 'detail'].includes(S.view)) S.view = 'board';
+  })();
+  const link = (patch) => {
+    const o = Object.assign({}, S, patch);
+    const p = new URLSearchParams();
+    for (const k of ['view', 'slug', 'q', 'cat', 'chain', 'tier', 'sort', 'bucket', 'status', 'preset']) if (o[k]) p.set(k, o[k]);
+    if (o.drop !== 10) p.set('drop', o.drop);
+    if (o.hold !== 30) p.set('hold', o.hold);
+    if (o.minNet) p.set('minNet', o.minNet);
+    return '#' + p.toString();
+  };
 
-  // ---------------------------------------------------------------- header
+  /* ---------------- farm economics (recomputed live) ---------------- */
+  const cache = new Map();
+  function econ(row, deposit, dropPct, holdDays) {
+    const key = row.slug + '|' + deposit + '|' + dropPct + '|' + holdDays;
+    const hit = cache.get(key);
+    if (hit) return hit;
+    const hold = Math.max(row.farm_hold_days, holdDays);
+    const weeks = Math.max(1, Math.ceil(hold / 7));
+    const bridge = row.farm_fees_usd - (F.base_fee_usd + F.weekly_fee_usd * row.farm_weeks) > 5;
+    const fees = F.base_fee_usd + (bridge ? F.bridge_fee_usd : 0) + F.weekly_fee_usd * weeks;
+    const hours = (F.setup_minutes + F.weekly_minutes * weeks) / 60;
+    const gross = row.implied_value_usd * (dropPct / 100) * (deposit / row.tvl_usd);
+    const net = gross - fees;
+    const out = { hold, weeks, fees, hours, gross, net, perHour: net / hours, bridge };
+    cache.set(key, out);
+    return out;
+  }
+  const breakEven = (row, deposit, holdDays) => {
+    const e = econ(row, deposit, 0, holdDays);
+    return (e.fees * row.tvl_usd) / (row.implied_value_usd * deposit) * 100;
+  };
+  const shareFor = (row, deposit, holdDays, perHour) => {
+    const e = econ(row, deposit, 0, holdDays);
+    return ((e.fees + perHour * e.hours) * row.tvl_usd) / (row.implied_value_usd * deposit) * 100;
+  };
+  const E = r => econ(r, F.ticket_usd, S.drop, S.hold);
 
-  function renderHeader() {
-    document.getElementById('stamp').innerHTML =
-      `<b>${esc(D.as_of)}</b> snapshot · <b>${num(N)}</b> ranked · model ${esc(D.model_version)}`;
-    const tabs = [
-      ['board', 'Board', '?view=board'],
-      ['farm', 'Farm · $5k', '?view=farm'],
-      ['detail', 'Detail', '?view=detail&slug=' + encodeURIComponent(slug || D.rows[0].slug)],
-    ];
-    document.getElementById('tabs').innerHTML = tabs
-      .map(([key, label, href]) => `<a href="${href}" class="${view === key ? 'on' : ''}">${label}</a>`)
-      .join('');
-    document.getElementById('foot-left').textContent =
-      `${D.source.split(/\s+/)[0]} · sealed ${D.as_of} · ${num(D.watchlist_size)} watchlist anchors · ${num(D.early_size)} pre-token candidates`;
+  /* ---------------- filters / sort ---------------- */
+  const cats = [...new Set(D.rows.map(r => r.category).filter(Boolean))].sort();
+  const chains = [...new Set([].concat(...D.rows.map(r => r.chains)))].sort();
+  const tiers = [['', 'All ranks'], ['top25', 'Ranks 1–25'], ['mid', 'Ranks 26–75'], ['tail', 'Ranks 76–198']];
+  const sorts = [['rank', 'Rank'], ['net', 'Net $/hr'], ['implied', 'Implied value'], ['tvl', 'TVL'],
+    ['fees', 'Fees'], ['hours', 'Hours'], ['odds', 'Launch odds'], ['change', '7D change']];
+  const SORTS = {
+    rank: (a, b) => a.rank - b.rank,
+    implied: (a, b) => b.implied_value_usd - a.implied_value_usd || a.rank - b.rank,
+    tvl: (a, b) => b.tvl_usd - a.tvl_usd || a.rank - b.rank,
+    net: (a, b) => E(b).perHour - E(a).perHour || a.rank - b.rank,
+    fees: (a, b) => E(a).fees - E(b).fees || E(b).perHour - E(a).perHour || a.rank - b.rank,
+    hours: (a, b) => E(a).hours - E(b).hours || a.rank - b.rank,
+    odds: (a, b) => b.odds - a.odds || a.rank - b.rank,
+    change: (a, b) => (b.change_7d == null ? -1e9 : b.change_7d) - (a.change_7d == null ? -1e9 : a.change_7d) || a.rank - b.rank,
+  };
+  function visible() {
+    const q = S.q.trim().toLowerCase();
+    let rows = D.rows.filter(r => {
+      if (q && !(r.name + ' ' + r.slug + ' ' + r.category).toLowerCase().includes(q)) return false;
+      if (S.cat && r.category !== S.cat) return false;
+      if (S.chain && !r.chains.includes(S.chain)) return false;
+      if (S.tier === 'top25' && r.rank > 25) return false;
+      if (S.tier === 'mid' && (r.rank < 26 || r.rank > 75)) return false;
+      if (S.tier === 'tail' && r.rank < 76) return false;
+      if (S.minNet && E(r).perHour < S.minNet) return false;
+      return true;
+    });
+    rows.sort(SORTS[S.sort] || SORTS.rank);
+    return rows;
   }
 
-  // ---------------------------------------------------------------- evidence
+  /* ---------------- table column definitions (shared by HTML + CSV) ---------------- */
+  const COLS = {
+    board: [
+      { label: 'Rank', cls: 'rank', get: r => r.rank },
+      { label: 'Protocol', cls: 'left name', get: r => r.name + ' · ' + r.slug },
+      { label: 'Category', cls: 'left cat', get: r => r.category || '—' },
+      { label: 'TVL', get: r => usd(r.tvl_usd) },
+      { label: '7D', cls: r => sgn(r.change_7d), get: r => (r.change_7d == null ? '—' : (r.change_7d > 0 ? '+' : '') + r.change_7d.toFixed(1) + '%') },
+      { label: 'Odds', cls: 'odds', get: r => pct(r.odds * 100, 0) },
+      { label: 'Implied', get: r => usd(r.implied_value_usd) },
+      { label: 'P10–P90', cls: 'band', get: r => usd(r.value_p10) + '–' + usd(r.value_p90) },
+      { label: 'Net $/hr', cls: r => (E(r).perHour >= 10 ? 'keep' : 'flat'), get: r => money(E(r).perHour) },
+      { label: 'Fees', get: r => '$' + E(r).fees.toFixed(2) },
+      { label: 'Hours', get: r => E(r).hours.toFixed(2) },
+    ],
+    live: [
+      { label: '#', cls: 'rank', get: (r, i) => i + 1 },
+      { label: 'Token', cls: 'left name', get: r => r.name + ' · ' + r.slug },
+      { label: 'Category', cls: 'left cat', get: r => r.category || '—' },
+      { label: 'Chain', cls: 'left cat', get: r => r.chains.join(', ') || '—' },
+      { label: 'TVL', get: r => usd(r.tvl_usd) },
+      { label: 'Market cap', get: r => (r.mcap_usd ? usd(r.mcap_usd) : '—') },
+      { label: '7D', cls: r => sgn(r.change_7d), get: r => (r.change_7d == null ? '—' : (r.change_7d > 0 ? '+' : '') + r.change_7d.toFixed(1) + '%') },
+      { label: 'Status', cls: r => (r.status === 'priced' ? 'keep' : 'flat'), get: r => r.status },
+      { label: 'Implied', get: r => { const p = D.priced.find(p => p.slug === r.slug); return p ? usd(p.implied_value_usd) : '—'; } },
+    ],
+    ledger: [
+      { label: 'Bucket', cls: r => (r.bucket === 'ranked' ? 'keep' : r.bucket === 'live' ? 'odds' : 'flat'), get: r => r.bucket },
+      { label: 'Protocol', cls: 'left name', get: r => r.name + ' · ' + r.slug },
+      { label: 'Category', cls: 'left cat', get: r => r.category || '—' },
+      { label: 'TVL', get: r => usd(r.tvl_usd) },
+      { label: 'Market cap', get: r => (r.mcap_usd ? usd(r.mcap_usd) : '—') },
+      { label: 'Rank', cls: 'rank', get: r => (r.rank == null ? '—' : r.rank) },
+      { label: 'Reason it sits here', cls: 'left why', get: r => r.reason },
+    ],
+  };
+  function tableHTML(cols, rows, empty) {
+    if (!rows.length) return '<p class="empty">' + empty + '</p>';
+    const head = cols.map(c => '<th class="' + (String(c.cls || '').includes('left') ? 'left' : '') + '">' + esc(c.label) + '</th>').join('');
+    const body = rows.map((r, i) => '<tr tabindex="0" data-slug="' + esc(r.slug) + '">' + cols.map(c => {
+      const cls = typeof c.cls === 'function' ? c.cls(r) : (c.cls || '');
+      return '<td class="' + cls + '">' + esc(c.get(r, i)) + '</td>';
+    }).join('') + '</tr>').join('');
+    return '<table class="board"><thead><tr>' + head + '</tr></thead><tbody>' + body + '</tbody></table>';
+  }
+  function toCSV(cols, rows) {
+    const q = v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
+    return [cols.map(c => q(c.label)).join(',')].concat(rows.map((r, i) => cols.map(c => q(c.get(r, i))).join(','))).join('\n') + '\n';
+  }
+  function toJSON(cols, rows) {
+    return JSON.stringify(rows.map((r, i) => {
+      const o = {};
+      cols.forEach(c => { o[c.label] = c.get(r, i); });
+      return o;
+    }), null, 1) + '\n';
+  }
+  function download(name, text, type) {
+    const blob = new Blob([text], { type: type });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+  }
 
+  /* ---------------- chrome ---------------- */
+  const TABS = [['board', 'Board'], ['ledger', 'Ledger'], ['live', 'Live tokens'], ['model', 'Model']];
+  function renderTabs() {
+    const on = S.view === 'detail' ? 'board' : S.view;
+    $('#tabs').innerHTML = TABS.map(([k, label]) =>
+      '<a href="' + link({ view: k, slug: null }) + '" class="' + (k === on ? 'on' : '') + '">' + label + '</a>').join('');
+  }
+  function renderStamp() {
+    $('#stamp').innerHTML = 'snapshot <b>' + esc(D.as_of) + '</b> · board <b>' + D.board_size + '</b> · ledger <b>' +
+      LED.summary.total + '</b><br>model <b>' + esc(D.model_version) + '</b> · checksum <b>' + LED.summary.checksum.slice(0, 12) + '</b>';
+    $('#foot-left').innerHTML = D.board_size + ' ranked · ' + LED.summary.live + ' live · ' + LED.summary.setAside +
+      ' set aside · ' + LED.summary.total + ' accounted · ' + LED.summary.passed + '/' + LED.summary.checked + ' checks pass';
+  }
+
+  /* ---------------- evidence strip ---------------- */
   function evidenceStrip() {
-    const e = D.evidence;
-    const terms = e.terms
-      .map(
-        (t) =>
-          `<tr><td>${esc(t.term)}</td><td>${fixed(t.loo_pct)}%</td><td>${fixed(t.wf_pct)}%</td><td>${fixed(t.rank_shift)}</td><td class="${t.decision}">${t.decision}</td></tr>`
-      )
-      .join('');
-    const odds = e.odds_terms
-      .map(
-        (t) =>
-          `<tr><td>${esc(t.term)}</td><td>${t.brier.toFixed(3)}</td><td>${t.delta === 0 ? 'base' : (t.delta > 0 ? '+' : '') + t.delta.toFixed(3)}</td><td class="${t.decision}">${t.decision}</td></tr>`
-      )
-      .join('');
-    const controls = e.controls
-      .map(
-        (c) =>
-          `<tr><td>${esc(c.name)}</td><td>${fixed(c.loo_pct)}%</td><td>${fixed(c.wf_pct)}%</td><td>${c.delta_wf_pp === 0 ? 'base' : '+' + fixed(c.delta_wf_pp)}</td></tr>`
-      )
-      .join('');
-    return `<section class="evidence" aria-label="Evidence">
-      <div class="card">
-        <h2>Value terms <span>leave-one-out</span></h2>
-        <table><thead><tr><th>Term</th><th>LOO</th><th>WF</th><th>Rank Δ</th><th></th></tr></thead><tbody>${terms}</tbody></table>
-        <p class="note">${e.survival.value_kept} of ${e.survival.value_tested} kept · Rank Δ is the mean places a row moves when the term is neutralised.</p>
-      </div>
-      <div class="card">
-        <h2>Odds terms <span>Brier, lower is better</span></h2>
-        <table><thead><tr><th>Term</th><th>Brier</th><th>Δ</th><th></th></tr></thead><tbody>${odds}</tbody></table>
-        <p class="note">${e.survival.odds_kept} of ${e.survival.odds_tested} kept · Δ is Brier against the kept term on ${num(e.loo.total)} modelled rows.</p>
-      </div>
-      <div class="card">
-        <h2>Controls <span>walk-forward edge</span></h2>
-        <table><thead><tr><th>Control</th><th>LOO</th><th>WF</th><th>ΔWF</th></tr></thead><tbody>${controls}</tbody></table>
-        <p class="note">ΔWF is the full model's edge in points over each control. Random sign is a seeded coin flip per row.</p>
-      </div>
-      <div class="card">
-        <h2>Refit range <span>${e.range.refits} draws</span></h2>
-        <div class="big">
-          <div><b>${e.range.median_rank_span}</b><span>median rank span</span></div>
-          <div><b>${fixed(e.range.stable_pct)}%</b><span>within 5 places</span></div>
-          <div><b>${fixed(e.range.median_band_pct)}%</b><span>value band</span></div>
-        </div>
-        <div class="kv">
-          <span>LOO accuracy</span><b>${fixed(e.loo.accuracy_pct)}%</b>
-          <span>Walk-forward</span><b>${fixed(e.walk_forward.accuracy_pct)}%</b>
-          <span>Brier</span><b>${e.brier.toFixed(3)}</b>
-          <span>Positive 7D</span><b>${fixed(e.range_honesty_pct)}% of ${num(e.six_month.sample)}</b>
-        </div>
-        <p class="note">${esc(e.range.note)}</p>
-      </div>
-    </section>`;
+    const c = CAL.coverage;
+    const card = (title, sub, rows, note) => '<div class="card"><h2>' + title + ' <span>' + sub + '</span></h2>' +
+      '<table>' + rows.map(r => '<tr><td>' + r[0] + '</td><td class="' + (r[2] || '') + '">' + r[1] + '</td></tr>').join('') + '</table>' +
+      '<p class="note">' + note + '</p></div>';
+    return '<div class="evidence">' +
+      card('Value', 'calibrated', [
+        ['P25–P75 measured', pct(c.walkForward.band50), 'keep'],
+        ['P10–P90 measured', pct(c.walkForward.band80), 'keep'],
+        ['LOO 50 / 80', pct(c.loo.band50) + ' / ' + pct(c.loo.band80)],
+        ['Realised median', '×' + CAL.medianMultiple.toFixed(2)],
+      ], 'Stated 50% and 80%; measured on ' + c.walkForward.n + ' held-out priced protocols.') +
+      card('Odds', 'level input', [
+        ['Base rate', pct(CAL.pooled.baseRate), ''],
+        ['Brier', CAL.pooled.brier.toFixed(4)],
+        ['AUC', CAL.pooled.auc.toFixed(3), 'flat'],
+        ['Cost of removal', '+' + CAL.ablation[2].deltaMale.toFixed(4), 'down'],
+      ], 'No sign skill (AUC 0.49) — used as a level, not a classifier.') +
+      card('Controls', 'admission', [
+        ['Placebo Δ error', CAL.admission.deltaMale.toFixed(4), 'down'],
+        ['Admission bar', CAL.admission.bar.toFixed(3)],
+        ['Placebo verdict', CAL.admission.verdict, 'keep'],
+        ['ρ std. error', CAL.rhoStdError.toFixed(3)],
+      ], 'A nonsense term must clear the bar to enter. It does not.') +
+      card('Refit', 'stability', [
+        ['Refits', RANGE.refits],
+        ['Median rank span', RANGE.median_rank_span],
+        ['Stable (≤5 ranks)', pct(RANGE.stable_pct), 'keep'],
+        ['Band width', pct(RANGE.median_band_pct) + ' of board'],
+      ], 'TVL ±5%, 7D change ±2 pts, full re-rank each draw.') +
+      '</div>';
   }
 
-  // ---------------------------------------------------------------- board
-
-  function boardTable(list, farm) {
-    const head = farm
-      ? `<tr><th>#</th><th class="left">Protocol</th><th>Ticket</th><th>Gross</th><th>Fees</th><th>Hours</th><th>Net / hr</th><th>Implied</th><th>Rank P10–P90</th></tr>`
-      : `<tr><th>#</th><th class="left">Protocol</th><th>TVL</th><th>7D</th><th>Launch</th><th>Odds</th><th>Implied</th><th>Rank P10–P90</th><th>Net / hr</th></tr>`;
-    const rows = list
-      .map((r, i) => {
-        const watch = watchSet.has(r.slug) ? '<span class="watch">WATCH</span>' : '';
-        const sub = `${esc(r.category || 'Uncategorized')} · ${esc((r.chains[0] || '—'))}`;
-        const name = `<td class="left"><span class="name">${esc(r.name)}${watch}<small>${sub}</small></span></td>`;
-        const band = `<td class="band">${r.rank_p10}–${r.rank_p90} <span class="rank">(${r.rank_p50})</span></td>`;
-        const cells = farm
-          ? `<td class="rank">${i + 1}</td>${name}<td>${usd(r.farm_ticket_usd)}</td><td>${usd(r.farm_gross_usd)}</td><td>${usd(r.farm_fees_usd)}</td><td>${fixed(r.farm_hours)}</td><td class="up">${usd(r.net_per_hour)}</td><td>${usd(r.implied_value_usd)}</td>${band}`
-          : `<td class="rank">${r.rank}</td>${name}<td>${usd(r.tvl_usd)}</td>${changeCell(r)}<td>${usd(r.launch_value_usd)}</td><td class="odds">${r.odds.toFixed(2)}</td><td>${usd(r.implied_value_usd)}</td>${band}<td>${usd(r.net_per_hour)}</td>`;
-        return `<tr tabindex="0" data-slug="${esc(r.slug)}">${cells}</tr>`;
-      })
-      .join('');
-    return `<table class="board"><thead>${head}</thead><tbody>${rows}</tbody></table>`;
+  /* ---------------- ledger accounting + verification ---------------- */
+  function ledgerPanel() {
+    const s = LED.summary;
+    const reasons = s.reasons.map(r => '<span class="chip"><b>' + r.count + '</b> ' + esc(r.reason.replace(/ or .*/, '')) + '</span>').join('');
+    return '<section class="acct"><div class="acct-eq">' +
+      '<div><b>' + s.total + '</b><span>protocols in the snapshot</span></div><i>=</i>' +
+      '<div><b>' + s.ranked + '</b><span>ranked (' + s.watchlist + ' watchlist + ' + s.early + ' early)</span></div><i>+</i>' +
+      '<div><b>' + s.live + '</b><span>live tokens (' + s.livePriced + ' priced, ' + s.liveUnpriced + ' unpriced)</span></div><i>+</i>' +
+      '<div><b>' + s.setAside + '</b><span>set aside</span></div>' +
+      '<div class="acct-why"><span>why set aside</span>' + reasons + '</div>' +
+      '<div class="acct-sum"><span>checksum</span><b>' + s.checksum.slice(0, 16) + '…</b></div>' +
+      '</div></section>' +
+      '<section class="verify">' + LED.summary.checks.map(c =>
+        '<div class="vcheck ' + (c.pass ? 'ok' : 'bad') + '"><b>' + (c.pass ? '✓' : '✗') + ' ' + esc(c.name) + '</b><span>' + esc(c.detail) + '</span></div>').join('') +
+      '</section>';
   }
 
+  /* ---------------- toolbar ---------------- */
+  function toolbar(cols) {
+    const sel = (k, opts, label) => '<label class="fld"><span>' + label + '</span><select data-k="' + k + '">' +
+      opts.map(([v, t]) => '<option value="' + esc(v) + '"' + (S[k] === v ? ' selected' : '') + '>' + esc(t) + '</option>').join('') + '</select></label>';
+    const slide = (k, min, max, step, label, fmt) => '<label class="fld sl"><span>' + label + ' <b>' + fmt(S[k]) + '</b></span>' +
+      '<input type="range" data-k="' + k + '" min="' + min + '" max="' + max + '" step="' + step + '" value="' + S[k] + '"></label>';
+    return '<div class="bar"><h2>' + (S.view === 'board' ? 'Value board' : S.view === 'ledger' ? 'Ledger' : 'Live tokens') + '</h2>' +
+      '<p>' + (S.view === 'board' ? 'every protocol the snapshot ranks, with its own farm economics'
+        : S.view === 'ledger' ? 'all ' + LED.summary.total + ' protocols, one row each, in their bucket'
+          : LED.summary.live + ' tokens that already trade, split by whether a market cap is recorded') + '</p>' +
+      '<span class="count" id="count"></span></div>' +
+      '<div class="tools">' +
+      '<label class="fld grow"><span>Search</span><input type="search" data-k="q" value="' + esc(S.q) + '" placeholder="name, slug or category"></label>' +
+      sel('cat', [['', 'All categories']].concat(cats.map(c => [c, c])), 'Category') +
+      sel('chain', [['', 'All chains']].concat(chains.map(c => [c, c])), 'Chain') +
+      sel('tier', tiers, 'Tier') +
+      sel('sort', sorts, 'Sort') +
+      slide('drop', 2, 40, 1, 'Drop share', v => v + '%') +
+      slide('hold', 30, 120, 5, 'Min hold', v => v + 'd') +
+      slide('minNet', 0, 60, 1, 'Min net/hr', v => '$' + v) +
+      '<div class="btns"><button data-x="csv">CSV</button><button data-x="json">JSON</button></div>' +
+      (S.preset === 'farm' ? '<a class="preset" href="' + link({ preset: '', minNet: 0, sort: 'rank' }) + '" title="Clear the FARM preset">FARM · ≥$10/hr · clear</a>' : '') +
+      '</div>';
+  }
+
+  function paint() {
+    const cols = COLS[S.view];
+    let rows;
+    if (S.view === 'board') rows = visible();
+    else if (S.view === 'live') rows = D.live.filter(r => S.status === 'all' || r.status === S.status)
+      .filter(r => !S.q || (r.name + ' ' + r.slug + ' ' + r.category).toLowerCase().includes(S.q.toLowerCase()));
+    else rows = LED.entries.filter(r => S.bucket === 'all' || r.bucket === S.bucket)
+      .filter(r => !S.q || (r.name + ' ' + r.slug + ' ' + r.category).toLowerCase().includes(S.q.toLowerCase()));
+    const tw = $('#tw');
+    if (!tw) return;
+    tw.innerHTML = tableHTML(cols, rows, 'Nothing matches those filters.');
+    const c = $('#count');
+    if (c) {
+      if (S.view === 'board') {
+        const farm = rows.filter(r => E(r).perHour >= 10).length;
+        c.innerHTML = '<b>' + rows.length + '</b> of ' + D.rows.length + ' rows · <b>' + farm + '</b> clear $10/hr · sorted by ' +
+          esc((sorts.find(s => s[0] === S.sort) || sorts[0])[1]);
+      } else c.innerHTML = '<b>' + rows.length + '</b> rows';
+    }
+  }
+
+  /* ---------------- views ---------------- */
   function renderBoard() {
-    const list = D.rows;
-    const note = nullChanges
-      ? ` * ${nullChanges} rows have no recorded 7D change and are modelled flat.`
-      : '';
-    app.innerHTML = `${evidenceStrip()}
-      <div class="bar">
-        <h2>Launch-value board</h2>
-        <p>Ranked by implied value · click any row for the term walk, refit range and priced peers.</p>
-        <span class="count"><b>${num(list.length)}</b> rows · ${num(D.watchlist_size)} watchlist anchors</span>
-      </div>
-      ${boardTable(list, false)}
-      <p class="note" style="margin-top:6px;color:var(--dim);font-size:9.5px">${note.trim()}</p>`;
-    document.title = 'Token Radar · board';
+    $('#app').innerHTML = ledgerPanel() + evidenceStrip() + toolbar() + '<div id="tw"></div>';
+    paint();
+  }
+  function renderLedger() {
+    const s = LED.summary;
+    const buckets = [['all', 'All ' + s.total], ['ranked', 'Ranked ' + s.ranked], ['live', 'Live ' + s.live], ['setaside', 'Set aside ' + s.setAside]];
+    $('#app').innerHTML = ledgerPanel() +
+      '<div class="bar"><h2>Ledger</h2><p>one row per snapshot protocol — nothing dropped, nothing double-counted</p>' +
+      '<span class="count" id="count"></span></div>' +
+      '<div class="tools"><label class="fld grow"><span>Search</span><input type="search" data-k="q" value="' + esc(S.q) + '" placeholder="name, slug or category"></label>' +
+      '<div class="seg">' + buckets.map(([v, t]) => '<button data-b="' + v + '" class="' + (S.bucket === v ? 'on' : '') + '">' + t + '</button>').join('') + '</div>' +
+      '<div class="btns"><button data-x="csv">CSV</button><button data-x="json">JSON</button></div></div>' +
+      '<div id="tw"></div>';
+    paint();
+  }
+  function renderLive() {
+    const s = LED.summary;
+    $('#app').innerHTML =
+      '<div class="bar"><h2>Live tokens</h2><p>' + s.livePriced + ' priced · ' + s.liveUnpriced + ' traded but no market cap recorded · excluded from the value board by construction</p>' +
+      '<span class="count" id="count"></span></div>' +
+      '<div class="tools"><label class="fld grow"><span>Search</span><input type="search" data-k="q" value="' + esc(S.q) + '" placeholder="name, slug or category"></label>' +
+      '<div class="seg">' + [['all', 'All ' + s.live], ['priced', 'Priced ' + s.livePriced], ['unpriced', 'Unpriced ' + s.liveUnpriced]]
+        .map(([v, t]) => '<button data-s="' + v + '" class="' + (S.status === v ? 'on' : '') + '">' + t + '</button>').join('') + '</div>' +
+      '<div class="btns"><button data-x="csv">CSV</button><button data-x="json">JSON</button></div></div>' +
+      '<div class="note-box">A traded token is not a pre-token opportunity: its value is already in the price. These ' + s.live +
+      ' are listed so the count reconciles, and so the ' + s.liveUnpriced + ' with no recorded market cap are visible rather than silently missing.</div>' +
+      '<div id="tw"></div>';
+    paint();
+  }
+  function renderModel() {
+    const c = CAL;
+    const cov = (label, stated, k) => '<tr><td>' + label + '</td><td>' + stated + '</td><td>' + pct(c.coverage[k].band50) +
+      '</td><td>' + pct(c.coverage[k].band80) + '</td><td class="flat">' + c.coverage[k].n + '</td></tr>';
+    const folds = c.kfold.map(f => '<tr><td>fold ' + f.fold + '</td><td>' + f.train + '</td><td>' + f.test + '</td><td>' + f.male.toFixed(3) +
+      '</td><td>' + pct(f.cov50) + '</td><td>' + pct(f.cov80) + '</td><td>' + f.brier.toFixed(3) + '</td><td>' + f.auc.toFixed(3) + '</td></tr>').join('');
+    const abl = c.ablation.map(a => '<tr class="' + (a.verdict === 'reference' ? 'ref' : '') + '"><td class="left">' + esc(a.term) +
+      '</td><td class="left why">' + esc(a.detail) + '</td><td>' + a.male.toFixed(4) + '</td><td class="' + (a.deltaMale > 0 ? 'down' : a.deltaMale < 0 ? 'up' : 'flat') + '">' +
+      (a.deltaMale > 0 ? '+' : '') + a.deltaMale.toFixed(4) + '</td><td>' + a.rho.toFixed(4) + '</td><td class="' + (a.deltaRho < 0 ? 'down' : a.deltaRho > 0 ? 'up' : 'flat') + '">' +
+      (a.deltaRho > 0 ? '+' : '') + a.deltaRho.toFixed(4) + '</td><td class="' + (a.verdict === 'reference' ? 'flat' : a.verdict === 'costs' ? 'down' : a.verdict === 'helps' ? 'up' : 'flat') + '">' +
+      a.verdict + '</td></tr>').join('');
+    $('#app').innerHTML =
+      '<div class="bar"><h2>Model</h2><p>' + esc(D.model_version) + ' · every figure below is measured on the ' + c.sample +
+      ' priced protocols in the sealed snapshot, never asserted</p><span class="count">' + esc(D.model_version) + '</span></div>' +
+      '<div class="cols mcols">' +
+      '<div class="panel"><h3>Measured vs stated coverage <span>held-out</span></h3>' +
+      '<table class="grid"><thead><tr><th class="left">Band</th><th>Stated</th><th>P25–P75</th><th>P10–P90</th><th>n</th></tr></thead><tbody>' +
+      cov('In sample', '50 / 80', 'inSample') + cov('Leave one out', '50 / 80', 'loo') + cov('Walk forward', '50 / 80', 'walkForward') +
+      '</tbody></table>' +
+      '<p class="note">Residuals are log(realised market cap) − log(implied value). Bands are multiplicative factors on the point estimate, so calibration moves no rank and no point value.</p>' +
+      '<h3 class="mt">Residual quantiles → band factors</h3><table class="grid"><thead><tr><th class="left">Quantile</th><th>Log residual</th><th>Factor</th></tr></thead><tbody>' +
+      ['p10', 'p25', 'p50', 'p75', 'p90'].map(k => '<tr><td class="left">' + k.toUpperCase() + '</td><td>' + c.residuals[k].toFixed(4) +
+        '</td><td>×' + c.factors[k].toFixed(3) + '</td></tr>').join('') + '</tbody></table>' +
+      '<p class="note">Median realised value is ×' + c.medianMultiple.toFixed(2) + ' the point estimate: the model ranks, and the band says where the level lands.</p></div>' +
+      '<div class="panel"><h3>5-fold cross-validation <span>value + odds</span></h3>' +
+      '<table class="grid"><thead><tr><th class="left">Fold</th><th>Train</th><th>Test</th><th>MALE</th><th>cov50</th><th>cov80</th><th>Brier</th><th>AUC</th></tr></thead><tbody>' +
+      folds + '</tbody></table>' +
+      '<p class="note">Pooled: MALE ' + c.pooled.male.toFixed(4) + ' · Brier ' + c.pooled.brier.toFixed(4) + ' · AUC ' + c.pooled.auc.toFixed(3) +
+      ' against a base rate of ' + pct(c.pooled.baseRate) + '. A flat base-rate forecast scores Brier 0.214, so the odds term carries no sign skill; it earns its place as a level input, and removing it costs ' +
+      c.ablation[2].deltaMale.toFixed(4) + ' held-out error.</p>' +
+      '<h3 class="mt">Refit stability</h3><table class="grid"><tbody>' +
+      [['Refits', RANGE.refits], ['Median rank span', RANGE.median_rank_span], ['Stable within 5 ranks', pct(RANGE.stable_pct)],
+        ['Median band width', pct(RANGE.median_band_pct) + ' of board']].map(r => '<tr><td class="left">' + r[0] + '</td><td>' + r[1] + '</td></tr>').join('') +
+      '</tbody></table><p class="note">' + esc(RANGE.note) + '</p></div>' +
+      '<div class="panel wide"><h3>Term ablation + admission rule <span>held-out, 5-fold</span></h3>' +
+      '<table class="grid"><thead><tr><th class="left">Variant</th><th class="left">What changes</th><th>MALE</th><th>Δ MALE</th><th>ρ</th><th>Δ ρ</th><th>Verdict</th></tr></thead><tbody>' +
+      abl + '</tbody></table>' +
+      '<div class="rule"><b>Admission rule.</b> ' + esc(c.admission.rule) + ' <b>Placebo</b> — ' + esc(c.admission.candidate) +
+      ' — moved held-out error by ' + c.admission.deltaMale.toFixed(4) + ' and rank correlation by ' + c.admission.deltaRho.toFixed(4) +
+      ', so it is <b class="down">' + c.admission.verdict + '</b>. The same rule applied to a real candidate term is what keeps the model from absorbing noise.' +
+      '<br><b>Read the deltas honestly.</b> Rank correlation has a standard error of ' + c.rhoStdError.toFixed(3) + ' at n = ' + c.sample +
+      ', so any |Δρ| below about ' + (2 * c.rhoStdError).toFixed(2) + ' is inside the noise. The three terms are design-specified (TVL, growth, maturity, launch odds), not search-selected: the table shows what each one is worth on this sample, including the case where the sample cannot tell.</div></div>' +
+      '</div>';
   }
 
-  function renderFarm() {
-    const list = D.rows.filter((r) => r.net_per_hour >= FARM_MIN).sort((a, b) => b.net_per_hour - a.net_per_hour);
-    app.innerHTML = `${evidenceStrip()}
-      <div class="bar">
-        <h2>Farm queue · $5,000 ticket</h2>
-        <p>Only rows clearing $${FARM_MIN}/hour net, re-sorted by net per hour; each plan is eight costed steps.</p>
-        <span class="count"><b>${num(list.length)}</b> of ${num(N)} rows clear $${FARM_MIN}/hour</span>
-      </div>
-      ${boardTable(list, true)}`;
-    document.title = 'Token Radar · farm queue';
-  }
-
-  // ---------------------------------------------------------------- detail
-
-  function nearestPeers(row) {
-    const x = Math.log10(Math.max(1, row.tvl_usd));
-    return D.priced
-      .filter((p) => p.slug !== row.slug)
-      .map((p) => ({ p, d: Math.abs(Math.log10(Math.max(1, p.tvl_usd)) - x) }))
-      .sort((a, b) => a.d - b.d || b.p.tvl_usd - a.p.tvl_usd)
-      .slice(0, 3)
-      .map((x) => x.p);
-  }
-
-  function scatter(row, peers) {
-    const W = 560, H = 236, L = 44, R = 12, T = 12, B = 30;
-    const pts = D.priced.map((p) => ({ p, x: Math.log10(Math.max(1, p.tvl_usd)), y: Math.log10(Math.max(0.001, p.mcap_usd / Math.max(1, p.tvl_usd))) }));
-    const selfX = Math.log10(Math.max(1, row.tvl_usd));
-    const selfY = Math.log10(Math.max(0.001, row.implied_value_usd / Math.max(1, row.tvl_usd)));
-    const xs = pts.map((p) => p.x).concat(selfX);
-    const ys = pts.map((p) => p.y).concat(selfY);
-    const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
-    const padX = Math.max(0.15, (maxX - minX) * 0.04), padY = Math.max(0.15, (maxY - minY) * 0.08);
-    const x0 = minX - padX, x1 = maxX + padX, y0 = minY - padY, y1 = maxY + padY;
-    const sx = (v) => L + ((v - x0) / (x1 - x0)) * (W - L - R);
-    const sy = (v) => H - B - ((v - y0) / (y1 - y0)) * (H - T - B);
-    const near = new Set(peers.map((p) => p.slug));
-    const xLab = (e) => {
-      const v = Math.pow(10, e);
-      if (v >= 1e9) return '$' + (v / 1e9) + 'B';
-      if (v >= 1e6) return '$' + (v / 1e6) + 'M';
-      if (v >= 1e3) return '$' + (v / 1e3) + 'K';
-      return '$' + v;
-    };
-    const grid = [];
-    for (let e = Math.ceil(x0); e <= Math.floor(x1); e++) {
-      const x = sx(e);
-      grid.push(`<line class="grid" x1="${x.toFixed(1)}" y1="${T}" x2="${x.toFixed(1)}" y2="${H - B}"/>`);
-      grid.push(`<text x="${x.toFixed(1)}" y="${H - B + 12}" text-anchor="middle">${xLab(e)}</text>`);
-    }
-    for (let e = Math.ceil(y0); e <= Math.floor(y1); e++) {
-      const y = sy(e);
-      grid.push(`<line class="grid" x1="${L}" y1="${y.toFixed(1)}" x2="${W - R}" y2="${y.toFixed(1)}"/>`);
-      grid.push(`<text x="${L - 6}" y="${(y + 3).toFixed(1)}" text-anchor="end">${e >= 0 ? Math.pow(10, e).toFixed(0) + '×' : (Math.pow(10, e)).toFixed(2) + '×'}</text>`);
-    }
-    const dots = pts
-      .map((p) => {
-        const c = p.p.slug === row.slug ? 'self' : near.has(p.p.slug) ? 'peer near' : 'peer';
-        const rr = p.p.slug === row.slug ? 4.5 : near.has(p.p.slug) ? 3.4 : 2.2;
-        return `<circle class="${c}" cx="${sx(p.x).toFixed(1)}" cy="${sy(p.y).toFixed(1)}" r="${rr}"/>`;
-      })
-      .join('');
-    const self = `<circle class="self" cx="${sx(selfX).toFixed(1)}" cy="${sy(selfY).toFixed(1)}" r="5"/>`;
-    const labelText = `${row.name} · ${(row.implied_value_usd / Math.max(1, row.tvl_usd)).toFixed(2)}×`;
-    const lw = labelText.length * 5.4 + 10;
-    const lx = Math.min(W - R - lw, Math.max(L + 2, sx(selfX) - lw / 2));
-    const ly = sy(selfY) - 22 < T ? sy(selfY) + 9 : sy(selfY) - 22;
-    const label = `<rect x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" width="${lw.toFixed(1)}" height="13" rx="2" fill="#0b121a" opacity=".88"/><text x="${(lx + 5).toFixed(1)}" y="${(ly + 10).toFixed(1)}" fill="#4fd1c5">${esc(labelText)}</text>`;
-    return `<svg class="scatter" viewBox="0 0 ${W} ${H}" role="img" aria-label="Priced peers: TVL against market-cap multiple, with this row at its implied multiple">
-      ${grid.join('')}
-      <line class="axis" x1="${L}" y1="${H - B}" x2="${W - R}" y2="${H - B}"/>
-      <line class="axis" x1="${L}" y1="${T}" x2="${L}" y2="${H - B}"/>
-      ${dots}${self}${label}
-      <text x="${W - R}" y="${H - 3}" text-anchor="end">TVL, log scale</text>
-      <text x="${L + 4}" y="${T + 8}">mcap / TVL, log scale</text>
-    </svg>`;
-  }
-
+  /* ---------------- detail ---------------- */
   function renderDetail() {
-    const row = D.rows.find((r) => r.slug === slug) || D.rows[0];
-    const peers = nearestPeers(row);
-    const e = D.evidence;
-    const ageText = row.age_days === null ? 'age unknown, 365-day prior' : `${num(row.age_days)} days old`;
-    const chains = row.chains.slice(0, 3).join(' · ') || 'chain not recorded';
-    const base = row.tvl_usd * D.model.base_multiple;
-    const afterGrowth = base * row.growth_multiplier;
-    const launch = row.launch_value_usd;
-    const implied = row.implied_value_usd;
-    const pos = (v) => ((v - 1) / Math.max(1, N - 1)) * 100;
-    const bandLeft = pos(row.rank_p10);
-    const bandWidth = Math.max(0.4, pos(row.rank_p90) - bandLeft);
-    const peerRows = peers
-      .map(
-        (p) =>
-          `<tr><td>${esc(p.name)}</td><td>${usd(p.tvl_usd)}</td><td>${usd(p.mcap_usd)}</td><td>${(p.mcap_usd / Math.max(1, p.tvl_usd)).toFixed(2)}×</td><td class="${cls(p.change_7d)}">${p.change_7d === null ? '—' : pct(p.change_7d)}</td></tr>`
-      )
-      .join('');
-    const steps = row.farm_steps.map((s) => `<li>${esc(s)}</li>`).join('');
-    const net = row.farm_gross_usd - row.farm_fees_usd;
-    app.innerHTML = `
-      <div class="detail-head">
-        <a class="back" href="?view=board">← board</a>
-        <div class="rank-badge">#${row.rank}</div>
-        <div>
-          <h2>${esc(row.name)}</h2>
-          <p>${esc(row.category || 'Uncategorized')} · ${esc(chains)} · ${esc(ageText)}${watchSet.has(row.slug) ? ' · watchlist anchor' : ''}</p>
-        </div>
-        <div class="facts">
-          <div><b>${usd(row.tvl_usd)}</b><span>TVL</span></div>
-          <div><b class="${cls(row.change_7d)}">${row.change_7d === null ? '0.0%*' : pct(row.change_7d)}</b><span>7D</span></div>
-          <div><b>${usd(implied)}</b><span>implied</span></div>
-          <div><b class="odds">${row.odds.toFixed(2)}</b><span>odds</span></div>
-        </div>
-      </div>
-      <div class="cols">
-        <div>
-          <section class="panel">
-            <h3>Term walk <span>TVL → implied</span></h3>
-            <div class="walk">
-              <div class="walk-row"><span>TVL</span><em>sealed snapshot</em><b>${usd(row.tvl_usd)}</b></div>
-              <div class="walk-row"><span>× 0.25 base</span><em>0.25 × TVL</em><b>${usd(base)}</b></div>
-              <div class="walk-row"><span>× momentum ${row.growth_multiplier.toFixed(3)}</span><em>1 + 0.5 × clamp(Δ7d, −60, 120) / 100</em><b>${usd(afterGrowth)}</b></div>
-              <div class="walk-row"><span>× maturity ${row.maturity_multiplier.toFixed(3)}</span><em>0.6 + 0.4 × min(age, 1095) / 1095</em><b>${usd(launch)}</b></div>
-              <div class="walk-row"><span>× odds ${row.odds.toFixed(3)}</span><em>0.5 + clamp(Δ7d, −60, 120) / 120</em><b>${usd(implied)}</b></div>
-              <div class="walk-row total"><span>Implied value</span><em>launch × odds</em><b>${usd(implied)}</b></div>
-            </div>
-            <div class="note-box"><b>Recomputation.</b> ${esc(e.range.note)} Median rank span ${e.range.median_rank_span}; ${fixed(e.range.stable_pct)}% of rows stay within five places; median value band ${fixed(e.range.median_band_pct)}%.</div>
-          </section>
-          <section class="panel" style="margin-top:10px">
-            <h3>Refit rank distribution <span>P10 to P90</span></h3>
-            <div class="track">
-              <div class="rail"></div>
-              <div class="band" style="left:${bandLeft.toFixed(2)}%;width:${bandWidth.toFixed(2)}%"></div>
-              <div class="pin" style="left:${pos(row.rank_p50).toFixed(2)}%"></div>
-              <div class="pin now" style="left:${pos(row.rank).toFixed(2)}%"></div>
-            </div>
-            <p class="track-cap">Shaded band P10–P90 · teal pin refit median · amber pin current rank #${row.rank}</p>
-            <div class="pcts">
-              <div><span>P10</span><b>#${row.rank_p10}</b></div>
-              <div><span>P25</span><b>#${row.rank_p25}</b></div>
-              <div><span>P50</span><b>#${row.rank_p50}</b></div>
-              <div><span>P75</span><b>#${row.rank_p75}</b></div>
-              <div><span>P90</span><b>#${row.rank_p90}</b></div>
-            </div>
-            <div class="cost"><span>Value P10 <b>${usd(row.value_p10)}</b></span><span>P50 <b>${usd(row.value_p50)}</b></span><span>P90 <b>${usd(row.value_p90)}</b></span></div>
-          </section>
-          <section class="panel" style="margin-top:10px">
-            <h3>Farm plan <span>$5,000 ticket · ${row.farm_hours} hours</span></h3>
-            <ol class="steps">${steps}</ol>
-            <div class="cost">
-              <span>Ticket <b>${usd(row.farm_ticket_usd)}</b></span>
-              <span>Gross <b>${usd(row.farm_gross_usd)}</b></span>
-              <span>Fees <b>${usd(row.farm_fees_usd)}</b></span>
-              <span>Net <b>${usd(net)}</b></span>
-              <span>Net / hour <b class="up">${usd(row.net_per_hour)}</b></span>
-            </div>
-          </section>
-        </div>
-        <div>
-          <section class="panel">
-            <h3>Priced peers <span>${D.priced.length} recorded tokens</span></h3>
-            ${scatter(row, peers)}
-            <table class="peers">
-              <thead><tr><th>Nearest by TVL</th><th>TVL</th><th>Mcap</th><th>Mcap / TVL</th><th>7D</th></tr></thead>
-              <tbody>${peerRows}</tbody>
-            </table>
-            <div class="note-box">This row plots at <b>${(implied / Math.max(1, row.tvl_usd)).toFixed(2)}×</b> implied / TVL, not at a market cap. Peers plot at their recorded market cap divided by TVL; the vertical gap is the launch discount the model applies.</div>
-          </section>
-          <section class="panel" style="margin-top:10px">
-            <h3>Model terms <span>kept on this snapshot</span></h3>
-            <table class="peers">
-              <thead><tr><th>Term</th><th>LOO</th><th>WF</th><th>Rank Δ</th><th></th></tr></thead>
-              <tbody>${e.terms.map((t) => `<tr><td>${esc(t.term)}</td><td>${fixed(t.loo_pct)}%</td><td>${fixed(t.wf_pct)}%</td><td>${fixed(t.rank_shift)}</td><td class="${t.decision}">${t.decision}</td></tr>`).join('')}</tbody>
-            </table>
-            <div class="note-box">Walk-forward accuracy ${fixed(e.walk_forward.accuracy_pct)}% and Brier ${e.brier.toFixed(3)} on ${num(e.loo.total)} modelled rows; LOO ${fixed(e.loo.accuracy_pct)}%. ${e.survival.value_kept} of ${e.survival.value_tested} value terms and ${e.survival.odds_kept} of ${e.survival.odds_tested} odds terms survive.</div>
-          </section>
-        </div>
-      </div>`;
-    document.title = `Token Radar · ${row.name}`;
+    const row = D.rows.find(r => r.slug === S.slug);
+    if (!row) { $('#app').innerHTML = '<p class="empty">No protocol with that slug.</p>'; return; }
+    const e = E(row);
+    const be = breakEven(row, F.ticket_usd, S.hold);
+    const be10k = breakEven(row, 10000, S.hold);
+    const sh10 = shareFor(row, F.ticket_usd, S.hold, 10);
+    const sh10k = shareFor(row, 10000, S.hold, 10);
+    const peer = D.priced.filter(p => p.slug !== row.slug)
+      .sort((a, b) => Math.abs(Math.log(a.tvl_usd / row.tvl_usd)) - Math.abs(Math.log(b.tvl_usd / row.tvl_usd))).slice(0, 5);
+    const queue = D.rows.map(r => ({ r: r, v: E(r).perHour })).sort((a, b) => b.v - a.v || a.r.rank - b.r.rank);
+    const place = queue.findIndex(x => x.r.slug === row.slug) + 1;
+    const drops = [5, 7.5, 10, 15, 20, 30], deps = [2500, 5000, 10000, 20000];
+    const cell = (d, dep) => {
+      const x = econ(row, dep, d, S.hold);
+      return '<td class="' + (x.perHour >= 10 ? 'keep' : x.perHour >= 0 ? 'flat' : 'down') + '">' + (x.perHour >= 0 ? '' : '−') + Math.abs(x.perHour).toFixed(2) + '</td>';
+    };
+    const walk = [
+      ['TVL', usd(row.tvl_usd) + ' × 0.25 base', usd(row.tvl_usd * 0.25)],
+      ['× 7D growth', 'change ' + (row.change_7d == null ? 'n/a' : row.change_7d.toFixed(1) + '%'), '×' + row.growth_multiplier.toFixed(4)],
+      ['× maturity', row.age_days + ' days listed', '×' + row.maturity_multiplier.toFixed(4)],
+      ['× launch odds', pct(row.odds * 100, 1) + ' of comparable launches', '×' + (row.odds / 0.65).toFixed(4)],
+      ['= implied value', 'rank ' + row.rank + ' of ' + D.board_size, usd(row.implied_value_usd)],
+    ];
+    $('#app').innerHTML =
+      '<div class="detail-head"><a class="back" href="' + link({ view: 'board', slug: null }) + '">← board</a>' +
+      '<div class="rank-badge">' + row.rank + '</div><div><h2>' + esc(row.name) + '</h2><p>' + esc(row.category || 'Uncategorised') + ' · ' +
+      esc(row.chains.join(', ')) + ' · listed ' + esc(row.listed_at || 'unknown') + ' · ' + row.age_days + ' days</p></div>' +
+      '<div class="facts"><div><b>' + usd(row.implied_value_usd) + '</b><span>implied value</span></div>' +
+      '<div><b>' + usd(row.value_p10) + '–' + usd(row.value_p90) + '</b><span>P10–P90 band</span></div>' +
+      '<div><b class="' + (e.perHour >= 10 ? 'keep' : '') + '">' + money(e.perHour) + '</b><span>net / hour</span></div></div></div>' +
+      '<div class="cols three">' +
+      '<div class="panel"><h3>Term walk <span>point estimate</span></h3><div class="walk">' +
+      walk.map((w, i) => '<div class="walk-row' + (i === walk.length - 1 ? ' total' : '') + '"><span>' + esc(w[0]) + '</span><em>' + esc(w[1]) + '</em><b>' + esc(w[2]) + '</b></div>').join('') +
+      '</div>' +
+      '<h3 class="mt">Refit band <span>rank ' + row.rank_p10 + '–' + row.rank_p90 + '</span></h3>' +
+      '<div class="track"><div class="rail"></div><div class="band" style="left:' + (row.rank_p10 / D.board_size * 100).toFixed(2) + '%;width:' +
+      Math.max(0.6, (row.rank_p90 - row.rank_p10) / D.board_size * 100).toFixed(2) + '%"></div>' +
+      '<div class="pin now" style="left:' + (row.rank / D.board_size * 100).toFixed(2) + '%"></div></div>' +
+      '<p class="track-cap">Rank survives a ±5% TVL and ±2 pt momentum refit inside ' + (row.rank_p90 - row.rank_p10) + (row.rank_p90 - row.rank_p10 === 1 ? ' place.' : ' places.') + '</p>' +
+      '<div class="pcts">' + ['p10', 'p25', 'p50', 'p75', 'p90'].map(k => '<div><span>' + k.toUpperCase() + '</span><b>' + usd(row['value_' + k]) + '</b></div>').join('') + '</div>' +
+      '<h3 class="mt">Calibration peers <span>nearest by TVL</span></h3>' +
+      '<table class="peers"><thead><tr><th>Protocol</th><th>TVL</th><th>Implied</th><th>Realised</th><th>×</th></tr></thead><tbody>' +
+      peer.map(p => '<tr><td>' + esc(p.name) + '</td><td>' + usd(p.tvl_usd) + '</td><td>' + usd(p.implied_value_usd) + '</td><td>' +
+        usd(p.mcap_usd) + '</td><td>' + (p.mcap_usd / p.implied_value_usd).toFixed(2) + '</td></tr>').join('') +
+      '</tbody></table><p class="note">Realised ÷ implied on the nearest priced protocols. The median across all ' + CAL.sample + ' is ×' + CAL.medianMultiple.toFixed(2) + '.</p>' +
+      '<h3 class="mt">Queue context <span>this row is #' + place + ' of ' + D.board_size + '</span></h3>' +
+      '<table class="peers"><thead><tr><th>#</th><th>Protocol</th><th>Rank</th><th>Net $/hr</th></tr></thead><tbody>' +
+      queue.slice(0, 5).map((x, i) => '<tr' + (x.r.slug === row.slug ? ' class="me"' : '') + '><td>' + (i + 1) + '</td><td>' + esc(x.r.name) +
+        '</td><td>' + x.r.rank + '</td><td>$' + x.v.toFixed(2) + '</td></tr>').join('') +
+      '</tbody></table><p class="note">At the default 10% drop share and $5,000 ticket, ' + queue.filter(x => x.v >= 10).length +
+      ' of ' + D.board_size + ' rows clear $10/hr. The plan is executable tomorrow: size one position at $' + F.ticket_usd.toLocaleString() +
+      ', hold at most ' + F.max_concurrent + ' at once, and keep $' + F.reserve_usd.toLocaleString() + ' in reserve.</p></div>' +
+      '<div class="panel"><h3>Farm plan <span>8 costed steps · ' + esc(D.as_of) + '</span></h3><ol class="steps">' +
+      row.farm_steps.map(s => '<li>' + esc(s) + '</li>').join('') + '</ol>' +
+      '<div class="cost"><span>ticket <b>$' + F.ticket_usd.toLocaleString() + '</b></span><span>max concurrent <b>' + F.max_concurrent +
+      '</b></span><span>reserve <b>$' + F.reserve_usd.toLocaleString() + '</b></span><span>fees <b>$' + e.fees.toFixed(2) +
+      '</b></span><span>hours <b>' + e.hours.toFixed(2) + '</b></span><span>hold <b>' + e.hold + 'd</b></span></div></div>' +
+      '<div class="panel"><h3>Sensitivity <span>net $/hr</span></h3>' +
+      '<table class="grid sens"><thead><tr><th class="left">Drop share</th>' + deps.map(d => '<th>$' + (d / 1000) + 'k</th>').join('') + '</tr></thead><tbody>' +
+      drops.map(d => '<tr><td class="left">' + d + '%</td>' + deps.map(dep => cell(d, dep)).join('') + '</tr>').join('') + '</tbody></table>' +
+      '<p class="note">Gross = implied × drop share × (ticket ÷ TVL). Fees = $' + F.base_fee_usd + ' base' + (e.bridge ? ' + $' + F.bridge_fee_usd + ' bridge' : '') +
+      ' + $' + F.weekly_fee_usd + ' × ' + e.weeks + ' weeks. Hours = ' + F.setup_minutes + ' min setup + ' + F.weekly_minutes + ' min × ' + e.weeks + ' weeks. Green clears $10/hr.</p>' +
+      '<h3 class="mt">Break-even</h3><table class="grid"><tbody>' +
+      [['Break-even at $5,000', pct(be, 2)], ['Break-even at $10,000', pct(be10k, 2)], ['$10/hr at $5,000', pct(sh10, 2)], ['$10/hr at $10,000', pct(sh10k, 2)]]
+        .map(r => '<tr><td class="left">' + r[0] + '</td><td>' + r[1] + '</td></tr>').join('') +
+      '</tbody></table>' +
+      '<div class="note-box"><b>Exit trigger.</b> Exit at day ' + e.hold + ' or the moment realised drop share reaches ' + pct(be * 2, 2) +
+      ' (twice break-even), whichever comes first, and withdraw to USDC.<br><b>KILL.</b> Exit within 24 hours if ' + esc(row.name) +
+      ' TVL falls ' + F.kill_tvl_drop_pct + '% below the entry figure or the position is down ' + F.kill_drawdown_pct + '%, then revoke every approval.</div>' +
+      '<h3 class="mt">Expected value at ' + S.drop + '% drop share</h3><table class="grid"><thead><tr><th class="left">Deposit</th><th>Gross</th><th>Fees</th><th>Net</th><th>$/hr</th></tr></thead><tbody>' +
+      deps.map(dep => { const x = econ(row, dep, S.drop, S.hold); return '<tr><td class="left">$' + (dep / 1000) + 'k</td><td>' + usd(x.gross) + '</td><td>$' + x.fees.toFixed(2) +
+        '</td><td class="' + (x.net > 0 ? 'keep' : 'down') + '">' + (x.net < 0 ? '−' : '') + usd(Math.abs(x.net)) + '</td><td class="' + (x.perHour >= 10 ? 'keep' : 'flat') + '">' + money(x.perHour) + '</td></tr>'; }).join('') +
+      '</tbody></table></div>' +
+      '</div>';
   }
 
-  // ---------------------------------------------------------------- wiring
+  /* ---------------- wire up ---------------- */
+  function render() {
+    renderTabs(); renderStamp();
+    if (S.view === 'board') renderBoard();
+    else if (S.view === 'ledger') renderLedger();
+    else if (S.view === 'live') renderLive();
+    else if (S.view === 'model') renderModel();
+    else renderDetail();
+  }
 
-  app.addEventListener('click', (ev) => {
-    const tr = ev.target.closest('tr[data-slug]');
-    if (tr) location.href = '?view=detail&slug=' + encodeURIComponent(tr.dataset.slug);
+  document.addEventListener('input', ev => {
+    const t = ev.target;
+    if (!t.dataset || !t.dataset.k) return;
+    const k = t.dataset.k;
+    S[k] = k === 'q' ? t.value : Number(t.value) || 0;
+    if (k === 'q') S.q = t.value;
+    if (k === 'drop' || k === 'hold' || k === 'minNet') {
+      const out = t.parentNode.querySelector('b');
+      if (out) out.textContent = k === 'drop' ? S[k] + '%' : k === 'hold' ? S[k] + 'd' : '$' + S[k];
+    }
+    paint();
   });
-  app.addEventListener('keydown', (ev) => {
-    if (ev.key !== 'Enter' && ev.key !== ' ') return;
-    const tr = ev.target.closest('tr[data-slug]');
-    if (tr) {
-      ev.preventDefault();
-      location.href = '?view=detail&slug=' + encodeURIComponent(tr.dataset.slug);
+  document.addEventListener('change', ev => {
+    const t = ev.target;
+    if (t.tagName === 'SELECT' && t.dataset.k) {
+      S[t.dataset.k] = t.value;
+      if (t.dataset.k === 'sort' || t.dataset.k === 'minNet') S.preset = '';
+      paint();
+      if (t.dataset.k !== 'sort') paint();
     }
   });
-
-  renderHeader();
-  if (view === 'detail') renderDetail();
-  else if (view === 'farm') renderFarm();
-  else renderBoard();
+  document.addEventListener('click', ev => {
+    const b = ev.target.closest('[data-x]');
+    if (b) {
+      const cols = COLS[S.view];
+      const rows = S.view === 'board' ? visible()
+        : S.view === 'live' ? D.live.filter(r => S.status === 'all' || r.status === S.status)
+        : LED.entries.filter(r => S.bucket === 'all' || r.bucket === S.bucket);
+      const stamp = D.as_of + '-' + S.view;
+      if (b.dataset.x === 'csv') download('token-radar-' + stamp + '.csv', toCSV(cols, rows), 'text/csv');
+      else download('token-radar-' + stamp + '.json', toJSON(cols, rows), 'application/json');
+      return;
+    }
+    const seg = ev.target.closest('[data-b],[data-s]');
+    if (seg) {
+      if (seg.dataset.b) S.bucket = seg.dataset.b; else S.status = seg.dataset.s;
+      render();
+      return;
+    }
+    const tr = ev.target.closest('tr[data-slug]');
+    if (tr && S.view !== 'detail') { location.hash = link({ view: 'detail', slug: tr.dataset.slug }); }
+  });
+  window.addEventListener('hashchange', () => {
+    const raw = (location.hash || '').replace(/^#/, '');
+    const p = new URLSearchParams(raw);
+    S.view = p.get('view') || 'board';
+    S.slug = p.get('slug');
+    S.q = p.get('q') || '';
+    S.bucket = p.get('bucket') || 'all';
+    S.status = p.get('status') || 'all';
+    S.minNet = Number(p.get('minNet') || 0);
+    S.drop = Number(p.get('drop') || 10);
+    S.hold = Number(p.get('hold') || 30);
+    S.sort = p.get('sort') || 'rank';
+    S.preset = p.get('preset') || '';
+    render();
+  });
+  render();
 })();
