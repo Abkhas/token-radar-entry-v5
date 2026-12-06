@@ -260,9 +260,16 @@ table.board tbody tr:focus-visible { outline: 1px solid var(--teal); outline-off
 .peers th:first-child, .peers td:first-child { text-align: left; }
 .peers tr.me td { color: var(--teal); }
 .preset { flex-shrink: 0; }
+.never { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
+.nv { background: var(--panel-2); border: 1px solid var(--line-soft); border-radius: 4px; padding: 6px 8px 7px; }
+.nv b { font: 600 16px var(--mono); color: var(--teal); }
+.nv span { display: block; font: 600 9.5px var(--sans); letter-spacing: .04em; text-transform: uppercase; color: var(--muted); margin-top: 1px; }
+.nv em { display: block; font: 400 9.5px/1.35 var(--sans); font-style: normal; color: var(--dim); margin: 4px 0 3px; }
+.nv p { font: 9.5px/1.4 var(--mono); color: var(--muted); }
 
 @media (max-width: 1180px) {
   .evidence { grid-template-columns: 1fr 1fr; }
+  .never { grid-template-columns: 1fr 1fr; }
   .verify { grid-template-columns: repeat(3, 1fr); }
   .cols, .cols.three, .cols.mcols { grid-template-columns: 1fr; }
   .acct-eq { flex-wrap: wrap; }

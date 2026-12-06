@@ -244,6 +244,27 @@
       '</section>';
   }
 
+  const NEVER_WHY = {
+    'Exchange-operated chain': 'trades on a venue whose chain is run by the exchange — the price already exists',
+    'Bridge or canonical bridge': 'a bridge claim on a token that already trades on its home chain',
+    'Liquid staking or restaking receipt': 'a receipt for staked or restaked assets — value tracks the underlying',
+    'Wrapped or staked derivative': 'a wrapped or staked form of an existing token, not a new launch',
+    'Versioned duplicate': 'a second snapshot entry for a protocol that is already ranked once',
+  };
+  function neverRanked() {
+    const s = LED.summary;
+    const cards = s.reasons.map(r => {
+      const names = LED.entries.filter(e => e.bucket === 'set-aside' && e.reason === r.reason).map(e => e.name);
+      const label = r.reason.replace('Bridge or canonical bridge', 'Bridge / canonical bridge').replace('Liquid staking or restaking receipt', 'Liquid staking receipt');
+      return '<div class="nv"><b>' + r.count + '</b><span>' + esc(label) + '</span><em>' + esc(NEVER_WHY[r.reason] || 'excluded from the value board') +
+        '</em><p>' + names.slice(0, 3).map(esc).join(' · ') + (names.length > 3 ? ' +' + (names.length - 3) + ' more' : '') + '</p></div>';
+    }).join('');
+    return '<section class="panel wide"><h3>Never ranked <span>' + s.setAside + ' of ' + s.total + ' · excluded from the value board, counted in the ledger</span></h3>' +
+      '<div class="never">' + cards + '</div>' +
+      '<p class="note">Every one of these is in the snapshot but never enters the ranked board: its value is already priced, it duplicates a ranked entry, or it is a claim on another token. All ' +
+      s.setAside + ' appear in the table below with their bucket and reason, so the ' + s.total + ' reconcile.</p></section>';
+  }
+
   /* ---------------- toolbar ---------------- */
   function toolbar(cols) {
     const sel = (k, opts, label) => '<label class="fld"><span>' + label + '</span><select data-k="' + k + '">' +
@@ -298,7 +319,7 @@
   function renderLedger() {
     const s = LED.summary;
     const buckets = [['all', 'All ' + s.total], ['ranked', 'Ranked ' + s.ranked], ['live', 'Live ' + s.live], ['setaside', 'Set aside ' + s.setAside]];
-    $('#app').innerHTML = ledgerPanel() +
+    $('#app').innerHTML = ledgerPanel() + neverRanked() +
       '<div class="bar"><h2>Ledger</h2><p>one row per snapshot protocol — nothing dropped, nothing double-counted</p>' +
       '<span class="count" id="count"></span></div>' +
       '<div class="tools"><label class="fld grow"><span>Search</span><input type="search" data-k="q" value="' + esc(S.q) + '" placeholder="name, slug or category"></label>' +
