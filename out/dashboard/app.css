@@ -205,6 +205,16 @@ table.board tbody tr:focus-visible { outline: 1px solid var(--teal); outline-off
 
 /* ---------- grid tables (model, detail) ---------- */
 .cols.three { grid-template-columns: 1.02fr 1.18fr 1fr; }
+.cols.three.detail-top { grid-template-columns: 1.02fr 1fr 1.06fr; align-items: start; }
+.stack { display: grid; gap: 10px; align-content: start; }
+.be-hero { display: flex; align-items: baseline; gap: 8px; padding: 2px 0 4px; }
+.be-hero b { font: 600 21px var(--mono); color: var(--teal); letter-spacing: -.02em; }
+.be-hero span { color: var(--muted); font-size: 10px; }
+.detail-top .panel .grid { font-size: 10px; }
+.detail-top .panel .grid td { padding: 1.5px 0 1.5px 8px; }
+.detail-top .panel h3.mt { margin-top: 6px; }
+.detail-top .panel .note { font-size: 9px; line-height: 1.35; }
+.detail-top .panel .rule { font-size: 9.5px; line-height: 1.4; margin-top: 6px; padding: 6px 8px; }
 .cols.mcols { grid-template-columns: 1fr 1fr; }
 .panel.wide { grid-column: 1 / -1; }
 .panel h3.mt { margin-top: 10px; }

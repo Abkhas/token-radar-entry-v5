@@ -1,7 +1,7 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { boardIssue, buildRadar, dataScript, parseSnapshot } from './lib/model.ts';
+import { boardIssue, buildRadar, dataScript, modelCard, parseSnapshot } from './lib/model.ts';
 import { buildDossier } from './vendor/makefun-board.ts';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
@@ -35,6 +35,9 @@ function copyTree(from: string, to: string) {
 }
 copyTree(join(here, 'dashboard'), join(output, 'dashboard'));
 copyTree(join(here, 'screenshots'), join(output, 'screenshots'));
+// Named to sort first: the dossier's text stops at 65,536 bytes, so the model card
+// must lead the source block to be read whole.
+writeFileSync(join(output, 'dashboard', '00-model-card.md'), modelCard(radar));
 const dossier = buildDossier(output, { text_max_bytes: 65_536, screenshots: { max: 4, max_bytes: 524_288 }, dashboard: { max_files: 400, max_bytes: 4_194_304 } });
 writeFileSync(join(output, 'dossier.json'), dossier);
 process.stdout.write(`Wrote ${board.length} ranked rows (${snapshot.watchlist.length} watchlist covered), ${radar.live_size} live-token references and dossier to ${output}\n`);

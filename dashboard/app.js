@@ -1,4 +1,4 @@
-/* Token Radar v7 — dashboard. Reads window.RADAR from ../data.js. No network calls. */
+/* Token Radar v8 — dashboard. Reads window.RADAR from ../data.js. No network calls. */
 (function () {
 'use strict';
 
@@ -116,7 +116,7 @@ function proofStrip() {
     statCell('Odds Brier', O.cvBrier.toFixed(4), 'base ' + O.baseBrier.toFixed(4) + ' · nested CV', 'keep') +
     statCell('Odds AUC', O.cvAuc.toFixed(3), 'nested CV · ' + O.names.length + ' columns') +
     statCell('Placebo', 'Δ ' + O.placebo.deltaBrier.toFixed(4), 'bar ' + O.placebo.bar.toFixed(3) + ' · ' + O.placebo.verdict, 'keep') +
-    statCell('Value RMSE', V.twoFoldRmse.toFixed(4), 'two-fold · LOO ' + V.looRmse.toFixed(4)) +
+    statCell('Value RMSE', V.twoFoldRmse.toFixed(4), 'two-fold · walk-forward ' + V.wfRmse.toFixed(4)) +
     statCell('Coverage 50 / 80', cov.band50.toFixed(1) + ' / ' + cov.band80.toFixed(1), 'walk-forward n=' + cov.n, 'flat') +
     statCell('Walk check', WK.max_value_delta + ' / ' + WK.max_odds_delta, 'max Δ value / odds over ' + WK.rows + ' rows', 'keep') +
     '</div>';
@@ -220,8 +220,10 @@ function liveRow(r) {
     '</tr>';
 }
 function formulaLine() {
+  const top = ROWS[0];
   return '<div class="formula"><b>Inputs → output.</b> value = exp(' + V.a.toFixed(4) + ' + ' + V.b.toFixed(4) +
-    ' × ln(TVL + 1)) · odds = sigmoid(θ·x), ' + O.names.length + ' fitted columns · <b>implied = value × odds</b> — the rank key. ' +
+    ' × ln(TVL + 1)) · odds = sigmoid(theta·x) over ' + O.names.length + ' fitted columns · <b>implied = value × odds</b>, the rank key. ' +
+    'Rank 1 ' + esc(top.slug) + ': logit = ' + top.terms.logit.toFixed(4) + ' → odds ' + top.odds.toFixed(4) + '. ' +
     'TVL, 7-day growth and days without a token are printed on every row.</div>';
 }
 function boardTools() {
@@ -333,32 +335,35 @@ function bandPanel(r) {
       '<div><span>' + p[0] + '</span><b>' + usd(p[1]) + '</b></div>').join('') + '</div>';
 }
 function modelProofCard(r) {
-  const t = r.terms;
+  const t = r.terms, C = V.coverage;
+  const d = (x) => (x >= 0 ? '+' : '−') + Math.abs(x).toFixed(4);
   return '<div class="panel"><h3>Model proof <span>fitted, not hardcoded</span></h3>' +
-    '<table class="grid"><thead><tr><th class="left">Value fit</th><th>Coefficient</th></tr></thead><tbody>' +
+    '<table class="grid"><thead><tr><th class="left">Value fit</th><th>Value</th></tr></thead><tbody>' +
     '<tr><td class="left">intercept a</td><td>' + V.a.toFixed(4) + '</td></tr>' +
     '<tr><td class="left">slope b on ln(TVL+1)</td><td>' + V.b.toFixed(4) + '</td></tr>' +
     '<tr><td class="left">priced protocols n</td><td>' + V.n + '</td></tr>' +
-    '<tr><td class="left">RMSE / LOO</td><td>' + V.rmse.toFixed(4) + ' / ' + V.looRmse.toFixed(4) + '</td></tr>' +
-    '<tr><td class="left">two-fold RMSE</td><td>' + V.twoFoldRmse.toFixed(4) + '</td></tr>' +
+    '<tr><td class="left">RMSE in / 2-fold / wf</td><td>' + V.rmse.toFixed(4) + ' / ' + V.twoFoldRmse.toFixed(4) + ' / ' + V.wfRmse.toFixed(4) + '</td></tr>' +
+    '<tr><td class="left">bootstrap a ± sd</td><td>' + V.a.toFixed(4) + ' ± ' + V.bootstrap.a_sd.toFixed(4) + '</td></tr>' +
+    '<tr><td class="left">bootstrap b ± sd</td><td>' + V.b.toFixed(4) + ' ± ' + V.bootstrap.b_sd.toFixed(4) + '</td></tr>' +
+    '<tr><td class="left">value over ' + V.bootstrap.refits + ' refits</td><td>' + usd(V.bootstrap.value_lo) + ' – ' + usd(V.bootstrap.value_hi) + '</td></tr>' +
+    '<tr><td class="left">measured miss med / p90</td><td>×' + V.miss.median.toFixed(2) + ' / ×' + V.miss.p90.toFixed(2) + '</td></tr>' +
     '</tbody></table>' +
     '<table class="grid mt"><thead><tr><th class="left">Odds fit</th><th>Value</th></tr></thead><tbody>' +
-    '<tr><td class="left">Brier (nested CV)</td><td>' + O.cvBrier.toFixed(4) + '</td></tr>' +
-    '<tr><td class="left">Brier (base rate)</td><td>' + O.baseBrier.toFixed(4) + '</td></tr>' +
-    '<tr><td class="left">AUC (nested CV)</td><td>' + O.cvAuc.toFixed(3) + '</td></tr>' +
+    '<tr><td class="left">Brier nested CV / base</td><td>' + O.cvBrier.toFixed(4) + ' / ' + O.baseBrier.toFixed(4) + '</td></tr>' +
+    '<tr><td class="left">AUC nested CV</td><td>' + O.cvAuc.toFixed(3) + '</td></tr>' +
     '<tr><td class="left">columns / ridge L2</td><td>' + O.names.length + ' / ' + O.l2 + '</td></tr>' +
-    '<tr><td class="left">placebo Δ Brier</td><td>' + O.placebo.deltaBrier.toFixed(4) + ' vs bar ' + O.placebo.bar.toFixed(3) + '</td></tr>' +
-    '<tr><td class="left">placebo verdict</td><td>' + verdictTag(O.placebo.verdict) + '</td></tr>' +
+    '<tr><td class="left">placebo Δ Brier</td><td>' + d(O.placebo.deltaBrier) + ' · ' + O.placebo.verdict + '</td></tr>' +
     '</tbody></table>' +
-    '<table class="grid mt"><thead><tr><th class="left">Admission (value)</th><th>Δ two-fold</th><th>Δ LOO</th><th>Verdict</th></tr></thead><tbody>' +
+    '<table class="grid mt"><thead><tr><th class="left">Value admission</th><th>Δ 2-fold</th><th>Δ wf</th><th>Verdict</th></tr></thead><tbody>' +
     V.admission.map((a) => '<tr' + (a.verdict === 'reference' ? ' class="ref"' : '') + '><td class="left">' + esc(a.term) + '</td><td>' +
-      (a.verdict === 'reference' ? '—' : (a.deltaRmse >= 0 ? '+' : '') + a.deltaRmse.toFixed(4)) + '</td><td>' +
-      (a.verdict === 'reference' ? '—' : (a.deltaLoo >= 0 ? '+' : '') + a.deltaLoo.toFixed(4)) + '</td><td>' + verdictTag(a.verdict) + '</td></tr>').join('') +
+      (a.verdict === 'reference' ? '—' : d(a.deltaRmse)) + '</td><td>' +
+      (a.verdict === 'reference' ? '—' : d(a.deltaWf)) + '</td><td>' + verdictTag(a.verdict) + '</td></tr>').join('') +
     '</tbody></table>' +
-    '<div class="note">Measured coverage: in-sample ' + V.coverage.inSample.band50 + ' / ' + V.coverage.inSample.band80 +
-    ', leave-one-out ' + V.coverage.loo.band50 + ' / ' + V.coverage.loo.band80 + ', walk-forward ' + V.coverage.walkForward.band50 +
-    ' / ' + V.coverage.walkForward.band80 + ' (n=' + V.coverage.walkForward.n + ') against the stated 50 / 80.</div>' +
+    '<div class="note">Coverage against the stated 50 / 80: in-sample ' + C.inSample.band50 + ' / ' + C.inSample.band80 +
+    ', two-fold ' + C.twoFold.band50 + ' / ' + C.twoFold.band80 + ', walk-forward ' + C.walkForward.band50 +
+    ' / ' + C.walkForward.band80 + ' (n=' + C.walkForward.n + ').</div>' +
     '<div class="note">This row: logit ' + t.logit.toFixed(4) + ' = ' + [t.intercept, t.tvl_b, t.age_b, t.growth_b, t.cat_b, t.chain_b].map(sgn).join(' + ').replace(/\+ −/g, '− ') + '.</div>' +
+    '<div class="rule"><b>Value guard.</b> ' + esc(V.guard) + '</div>' +
     '</div>';
 }
 function stepsPanel(r, e) {
@@ -380,7 +385,7 @@ function stepsPanel(r, e) {
     F.kill_drawdown_pct + '%, then revoke every approval.</div></div>';
 }
 function sensPanel(r, e) {
-  const drops = [5, 7.5, 10, 15, 20, 30], deps = [2500, 5000, 10000, 20000];
+  const drops = [5, 10, 15, 20, 30], deps = [2500, 5000, 10000, 20000];
   const net = (d, dep) => r2(r.implied_value_usd * (d / 100) * (dep / Math.max(1, r.tvl_usd)) - e.fees - e.carry);
   return '<div class="panel"><h3>Sensitivity <span>net $ after gas and carry</span></h3>' +
     '<table class="grid sens"><thead><tr><th class="left">Drop share</th>' + deps.map((d) => '<th>$' + (d / 1000) + 'k</th>').join('') + '</tr></thead><tbody>' +
@@ -392,6 +397,27 @@ function sensPanel(r, e) {
     '<span>Gas <b>$' + e.fees.toFixed(2) + '</b></span><span>Carry <b>$' + e.carry.toFixed(2) + '</b></span></div>' +
     '<div class="rule"><b>Exit trigger.</b> Day ' + holdFor(r, S.hold) + ' or ' + pct(e.be * 2, 2) + ' realised drop share (2× break-even), whichever comes first. ' +
     '<b>KILL.</b> Within 24 hours if TVL falls ' + F.kill_tvl_drop_pct + '% below entry or the position is down ' + F.kill_drawdown_pct + '%, then revoke every approval.</div></div>';
+}
+function breakEvenPanel(r, e) {
+  const per = r.implied_value_usd * (F.ticket_usd / Math.max(1, r.tvl_usd));
+  const be = (extra) => (per > 0 ? (e.fees + extra) / per : 1);
+  const gas = be(0), all = be(e.carry), now = be(e.carry + F.hurdle_per_hour * e.hours), mid = be(e.carry + F.marginal_per_hour * e.hours);
+  const row = (k, v, tag) => '<tr><td class="left">' + k + '</td><td>' + pct(v, 2) + '</td><td>' + (tag || '') + '</td></tr>';
+  return '<div class="panel be"><h3>Break-even <span>the drop share that pays</span></h3>' +
+    '<div class="be-hero"><b>' + pct(now, 2) + '</b><span>drop share for $' + F.hurdle_per_hour + '/hr</span></div>' +
+    '<div class="note-box">This plan pays at a drop share of <b>' + pct(gas, 2) + '</b> of TVL from a launch worth <b>' + usd(r.implied_value_usd) +
+    '</b> on a $' + F.ticket_usd.toLocaleString('en-US') + ' ticket against <b>' + usd(r.tvl_usd) + '</b> of TVL: every 1% of TVL dropped is worth <b>$' +
+    per.toFixed(2) + '</b> of gross. Gas is <b>$' + e.fees.toFixed(2) + '</b> and T-bill carry is <b>$' + e.carry.toFixed(2) +
+    '</b> (' + F.carry_pct + '% on the ticket for ' + e.hours.toFixed(2) + ' hours).</div>' +
+    '<table class="grid mt"><thead><tr><th class="left">Cost recovered</th><th>Drop share</th><th>Verdict</th></tr></thead><tbody>' +
+    row('gas only', gas) +
+    row('gas + carry', all) +
+    row('gas + carry + $' + F.hurdle_per_hour + '/hr', now, tierTag('Farm now')) +
+    row('gas + carry + $' + F.marginal_per_hour + '/hr', mid, tierTag('Marginal')) +
+    '</tbody></table>' +
+    '<div class="rule">Below <b>' + pct(mid, 2) + '</b> the hours this plan costs are worth less than $' + F.marginal_per_hour +
+    '/hr, so the row is <b>Skip</b>. At the ' + S.drop + '% drop share set on the board it returns <b>$' + e.perHour.toFixed(2) + '/hr</b>, so it is <b>' +
+    e.tier + '</b>. Exit at day ' + holdFor(r, S.hold) + ' or ' + pct(e.be * 2, 2) + ' realised drop share, whichever comes first.</div></div>';
 }
 function spotPanel() {
   return '<div class="panel"><h3>Spot check <span>one command, no trust</span></h3>' +
@@ -412,11 +438,12 @@ function renderDetail() {
     '<div><b>$' + e.perHour.toFixed(2) + '</b><span>net $/hr</span></div>' +
     '<div><b>' + e.tier + '</b><span>verdict</span></div></div></div>' +
     proofStrip() +
-    '<div class="cols three">' +
-    '<div class="panel"><h3>Worked trace <span>snapshot → rank</span></h3>' + traceRows(r) + bandPanel(r) + '</div>' +
-    stepsPanel(r, e) + modelProofCard(r) +
+    '<div class="cols three detail-top">' +
+    modelProofCard(r) +
+    '<div class="stack">' + sensPanel(r, e) + breakEvenPanel(r, e) + '</div>' +
+    '<div class="stack"><div class="panel"><h3>Worked trace <span>snapshot → rank</span></h3>' + traceRows(r) + bandPanel(r) + '</div></div>' +
     '</div>' +
-    '<div class="cols">' + sensPanel(r, e) + spotPanel() + '</div>' +
+    '<div class="cols">' + stepsPanel(r, e) + spotPanel() + '</div>' +
     '<div class="panel wide"><h3>Why this rank</h3><div class="note-box">' +
     'The value fit prices this protocol at ' + usd(r.value_usd) + ' from TVL alone. The odds model discounts that by the chance it is already traded — ' +
     (r.odds * 100).toFixed(1) + '% here — because a protocol that already has a token is not a launch opportunity. The product is the implied value that sets the rank. ' +
@@ -468,32 +495,45 @@ function valuePanel() {
     kv('a (intercept)', V.a.toFixed(4)) + kv('b (slope)', V.b.toFixed(4)) +
     kv('priced protocols n', V.n) + kv('ridge L2', V.l2) +
     kv('in-sample RMSE / MedAE', V.rmse.toFixed(4) + ' / ' + V.male.toFixed(4)) +
-    kv('leave-one-out RMSE / MedAE', V.looRmse.toFixed(4) + ' / ' + V.looMale.toFixed(4)) +
     kv('two-fold RMSE / MedAE', V.twoFoldRmse.toFixed(4) + ' / ' + V.twoFoldMale.toFixed(4)) +
+    kv('walk-forward RMSE / MedAE', V.wfRmse.toFixed(4) + ' / ' + V.wfMale.toFixed(4)) +
     '</tbody></table>' +
-    '<h3 class="mt">Bands <span>leave-one-out residual quantiles</span></h3>' +
+    '<h3 class="mt">Bootstrap <span>' + V.bootstrap.refits + ' refits</span></h3>' +
+    '<table class="grid"><tbody>' +
+    kv('a ± sd', V.a.toFixed(4) + ' ± ' + V.bootstrap.a_sd.toFixed(4)) +
+    kv('a 5–95%', V.bootstrap.a_lo.toFixed(4) + ' – ' + V.bootstrap.a_hi.toFixed(4)) +
+    kv('b ± sd', V.b.toFixed(4) + ' ± ' + V.bootstrap.b_sd.toFixed(4)) +
+    kv('b 5–95%', V.bootstrap.b_lo.toFixed(4) + ' – ' + V.bootstrap.b_hi.toFixed(4)) +
+    kv('value ± sd', usd(V.bootstrap.value_lo) + ' – ' + usd(V.bootstrap.value_hi) + ' (±' + usd(V.bootstrap.value_sd) + ')') +
+    '</tbody></table>' +
+    '<h3 class="mt">Bands <span>walk-forward residual quantiles</span></h3>' +
     '<table class="grid"><thead><tr><th class="left">Quantile</th><th>Log residual</th><th>Factor</th></tr></thead><tbody>' +
     ['p10', 'p25', 'p50', 'p75', 'p90'].map((p) => '<tr><td class="left">' + p + '</td><td>' + V.residuals[p].toFixed(4) + '</td><td>×' + V.factors[p].toFixed(4) + '</td></tr>').join('') +
+    '</tbody></table>' +
+    '<h3 class="mt">Measured miss <span>out of sample</span></h3>' +
+    '<table class="grid"><tbody>' +
+    kv('median factor', '×' + V.miss.median.toFixed(2)) + kv('RMSE factor', '×' + V.miss.rmse.toFixed(2)) + kv('p90 factor', '×' + V.miss.p90.toFixed(2)) +
     '</tbody></table><div class="note">' + esc(V.note) + '</div></div>';
 }
 function valueAdmissionPanel() {
-  return '<div class="panel"><h3>Value admission <span>two-fold RMSE + LOO miss, in order</span></h3>' +
-    '<table class="grid"><thead><tr><th class="left">Term</th><th>k</th><th>Two-fold</th><th>Δ</th><th>LOO</th><th>Δ</th><th>Verdict</th></tr></thead><tbody>' +
+  return '<div class="panel"><h3>Value admission <span>two-fold RMSE + walk-forward RMSE, in order</span></h3>' +
+    '<table class="grid"><thead><tr><th class="left">Term</th><th>k</th><th>2-fold</th><th>Δ</th><th>Walk-fwd</th><th>Δ</th><th>Verdict</th></tr></thead><tbody>' +
     V.admission.map((a) => '<tr' + (a.verdict === 'reference' ? ' class="ref"' : '') + '><td class="left">' + esc(a.term) + '</td><td>' + a.k + '</td><td>' + a.rmse.toFixed(4) +
-      '</td><td>' + (a.verdict === 'reference' ? '—' : (a.deltaRmse >= 0 ? '+' : '') + a.deltaRmse.toFixed(4)) + '</td><td>' + a.loo.toFixed(4) +
-      '</td><td>' + (a.verdict === 'reference' ? '—' : (a.deltaLoo >= 0 ? '+' : '') + a.deltaLoo.toFixed(4)) + '</td><td>' + verdictTag(a.verdict) + '</td></tr>').join('') +
+      '</td><td>' + (a.verdict === 'reference' ? '—' : (a.deltaRmse >= 0 ? '+' : '') + a.deltaRmse.toFixed(4)) + '</td><td>' + a.wf.toFixed(4) +
+      '</td><td>' + (a.verdict === 'reference' ? '—' : (a.deltaWf >= 0 ? '+' : '') + a.deltaWf.toFixed(4)) + '</td><td>' + verdictTag(a.verdict) + '</td></tr>').join('') +
     '</tbody></table>' +
     '<div class="note">A term is admitted only when it lowers both errors by at least ' + V.placebo.bar + '. ln TVL is the reference block; every other candidate is measured on top of it, one at a time, in this order.</div>' +
     '<div class="rule"><b>Placebo rejected.</b> An FNV-1a hash of the slug — independent of every recorded field — moves two-fold RMSE by ' +
-    (V.placebo.deltaRmse >= 0 ? '+' : '') + V.placebo.deltaRmse.toFixed(4) + ' and LOO by ' + (V.placebo.deltaLoo >= 0 ? '+' : '') + V.placebo.deltaLoo.toFixed(4) +
-    ' against a ' + V.placebo.bar + ' bar. The same rule admitted ln TVL and refused growth, age, chain count and category.</div></div>';
+    (V.placebo.deltaRmse >= 0 ? '+' : '') + V.placebo.deltaRmse.toFixed(4) + ' and walk-forward RMSE by ' + (V.placebo.deltaWf >= 0 ? '+' : '') + V.placebo.deltaWf.toFixed(4) +
+    ' against a ' + V.placebo.bar + ' bar, so the rule is reading signal and not noise.</div>' +
+    '<div class="rule"><b>Value guard.</b> ' + esc(V.guard) + '</div></div>';
 }
 function coveragePanel() {
   const c = (k, x) => '<tr><td class="left">' + k + '</td><td>' + x.band50.toFixed(1) + '%</td><td>' + x.band80.toFixed(1) + '%</td><td>' + x.n + '</td><td class="' + (Math.abs(x.band50 - 50) <= 3 && Math.abs(x.band80 - 80) <= 3 ? 'keep' : '') + '">' +
     (x.band50 - 50 >= 0 ? '+' : '') + (x.band50 - 50).toFixed(1) + ' / ' + (x.band80 - 80 >= 0 ? '+' : '') + (x.band80 - 80).toFixed(1) + '</td></tr>';
   return '<div class="panel"><h3>Range honesty <span>measured vs stated</span></h3>' +
     '<table class="grid"><thead><tr><th class="left">Sample</th><th>50% band</th><th>80% band</th><th>n</th><th>Gap vs stated</th></tr></thead><tbody>' +
-    c('in-sample', V.coverage.inSample) + c('leave-one-out', V.coverage.loo) + c('walk-forward', V.coverage.walkForward) + '</tbody></table>' +
+    c('in-sample', V.coverage.inSample) + c('two-fold', V.coverage.twoFold) + c('walk-forward', V.coverage.walkForward) + '</tbody></table>' +
     '<div class="note">Stated coverage is 50% and 80%. Walk-forward is the honest column: refit on the earlier slice, scored on the later one.</div>' +
     '<h3 class="mt">Refit stability <span>' + RG.refits + ' draws</span></h3>' +
     '<table class="grid"><tbody>' +

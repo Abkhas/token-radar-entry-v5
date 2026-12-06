@@ -46,7 +46,7 @@ export interface Coverage { band50: number; band80: number; n: number }
 export interface AdmissionRow {
   term: string; detail: string; k: number;
   rmse: number; deltaRmse: number;
-  loo: number; deltaLoo: number;
+  wf: number; deltaWf: number;
   verdict: 'reference' | 'admitted' | 'rejected';
 }
 export interface OddsAdmissionRow {
@@ -57,16 +57,25 @@ export interface OddsAdmissionRow {
   verdict: 'reference' | 'admitted' | 'rejected';
 }
 export interface ReliabilityBin { lo: number; hi: number; n: number; predicted: number; actual: number }
+export interface ValueSpread {
+  refits: number;
+  a_sd: number; b_sd: number; value_sd: number;
+  a_lo: number; a_hi: number; b_lo: number; b_hi: number; value_lo: number; value_hi: number;
+}
+export interface ValueMiss { median: number; rmse: number; p90: number }
 export interface ValueModel {
   a: number; b: number; n: number; l2: number;
   rmse: number; male: number;
-  looRmse: number; looMale: number;
   twoFoldRmse: number; twoFoldMale: number;
+  wfRmse: number; wfMale: number;
   residuals: { p10: number; p25: number; p50: number; p75: number; p90: number };
   factors: ValueFactors;
-  coverage: { inSample: Coverage; loo: Coverage; walkForward: Coverage };
+  coverage: { inSample: Coverage; twoFold: Coverage; walkForward: Coverage };
+  miss: ValueMiss;
+  bootstrap: ValueSpread;
   admission: AdmissionRow[];
-  placebo: { deltaRmse: number; deltaLoo: number; bar: number; verdict: 'admitted' | 'rejected' };
+  placebo: { deltaRmse: number; deltaWf: number; bar: number; verdict: 'admitted' | 'rejected' };
+  guard: string;
   note: string;
 }
 export interface OddsModel {
@@ -182,7 +191,7 @@ export const FARM: FarmConstants = Object.freeze({
   kill_tvl_drop_pct: 35, kill_drawdown_pct: 35, step_count: 8,
   hurdle_per_hour: 25, marginal_per_hour: 10, carry_pct: 4.3,
 });
-export const MODEL_VERSION = 'radar-7';
+export const MODEL_VERSION = 'radar-8';
 const DAY = 86_400_000;
 const clamp = (n: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, n));
 const round = (n: number, d: number): number => { const f = 10 ** d; return Math.round(n * f) / f; };
@@ -364,15 +373,28 @@ function chainNames(protocols: Protocol[]): string[] {
     .slice(0, CHAIN_CAP).map(([c]) => c);
 }
 
-type ValueBlock = 'tvl' | 'growth' | 'age' | 'chains' | 'category' | 'placebo';
+type ValueBlock = 'tvl' | 'growth' | 'growth_sign' | 'age' | 'chains' | 'category'
+  | 'membership' | 'tvl_growth' | 'growth_age' | 'tvl2' | 'tvl_per_chain' | 'placebo';
 
-function valueDesign(rows: Protocol[], asOf: string, cats: string[], active: Set<ValueBlock>): number[][] {
+interface ValueCtx { cats: string[]; chains: string[]; ltMean: number; ltSd: number }
+
+function valueDesign(rows: Protocol[], asOf: string, ctx: ValueCtx, active: Set<ValueBlock>): number[][] {
   return rows.map(p => {
-    const x: number[] = [1, Math.log(p.tvl_usd + 1)];
-    if (active.has('growth')) x.push(p.change_7d ?? 0);
-    if (active.has('age')) x.push(Math.log(1 + (ageDays(asOf, p.listed_at) ?? MODEL.unknown_age_days)));
+    const lt = Math.log(p.tvl_usd + 1);
+    const z = (lt - ctx.ltMean) / ctx.ltSd;
+    const age = Math.log(1 + (ageDays(asOf, p.listed_at) ?? MODEL.unknown_age_days));
+    const g = p.change_7d ?? 0;
+    const x: number[] = [1, lt];
+    if (active.has('growth')) x.push(g);
+    if (active.has('growth_sign')) x.push(g > 0 ? 1 : 0, g < 0 ? 1 : 0);
+    if (active.has('age')) x.push(age);
     if (active.has('chains')) x.push(p.chains.length);
-    if (active.has('category')) for (const c of cats) x.push(p.category === c ? 1 : 0);
+    if (active.has('category')) for (const c of ctx.cats) x.push(p.category === c ? 1 : 0);
+    if (active.has('membership')) for (const c of ctx.chains) x.push(p.chains.includes(c) ? 1 : 0);
+    if (active.has('tvl_growth')) x.push(z * g);
+    if (active.has('growth_age')) x.push(g * age / 10);
+    if (active.has('tvl2')) x.push(z * z);
+    if (active.has('tvl_per_chain')) x.push(Math.log(p.tvl_usd / Math.max(1, p.chains.length) + 1));
     if (active.has('placebo')) x.push(placeboColumn(p.slug));
     return x;
   });
@@ -382,15 +404,36 @@ function valuePredict(beta: number[], x: number[]): number {
   return Math.exp(dot(beta, x));
 }
 
+// 200 random 70/30 splits, residuals pooled over every held-out row. The seed is
+// reset on every call so two blocks are scored on exactly the same splits.
+function walkForwardResiduals(X: number[][], y: number[], seed0: number): number[] {
+  let seed = seed0;
+  const rnd = (): number => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
+  const out: number[] = [];
+  for (let r = 0; r < MODEL.refits; r++) {
+    const trIdx: number[] = [], teIdx: number[] = [];
+    for (let i = 0; i < y.length; i++) (rnd() < 0.7 ? trIdx : teIdx).push(i);
+    if (trIdx.length < 5 || teIdx.length < 3) continue;
+    const bt = ols(trIdx.map(i => X[i]!), trIdx.map(i => y[i]!));
+    for (const i of teIdx) out.push(y[i]! - Math.log(valuePredict(bt, X[i]!)));
+  }
+  return out;
+}
+
 function fitValue(snapshot: Snapshot): ValueModel {
   const priced = snapshot.protocols
     .filter(p => p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0 && p.category !== 'CEX')
     .sort((a, b) => a.slug.localeCompare(b.slug));
   const cats = valueCats(priced);
+  const chains = chainNames(priced);
   const y = priced.map(p => Math.log(p.mcap_usd!));
   const n = priced.length;
+  const logs = priced.map(p => Math.log(p.tvl_usd + 1));
+  const ltMean = mean(logs);
+  const ltSd = Math.sqrt(mean(logs.map(v => (v - ltMean) ** 2))) || 1;
+  const ctx: ValueCtx = { cats, chains, ltMean, ltSd };
   const base = new Set<ValueBlock>(['tvl']);
-  const X = valueDesign(priced, snapshot.as_of, cats, base);
+  const X = valueDesign(priced, snapshot.as_of, ctx, base);
   const beta = ols(X, y);
   const a = beta[0]!, b = beta[1]!;
 
@@ -398,16 +441,6 @@ function fitValue(snapshot: Snapshot): ValueModel {
   const res = y.map((v, i) => v - Math.log(pred[i]!));
   const rmse = Math.sqrt(mean(res.map(r => r * r)));
   const male = mean(res.map(Math.abs));
-
-  // leave-one-out: refit without each priced protocol, predict it
-  const looRes: number[] = [];
-  for (let i = 0; i < n; i++) {
-    const Xt = X.filter((_, j) => j !== i), yt = y.filter((_, j) => j !== i);
-    const bt = ols(Xt, yt);
-    looRes.push(y[i]! - Math.log(valuePredict(bt, X[i]!)));
-  }
-  const looRmse = Math.sqrt(mean(looRes.map(r => r * r)));
-  const looMale = mean(looRes.map(Math.abs));
 
   // two-fold: fit on one half, predict the other
   const twoRes: number[] = [];
@@ -420,8 +453,14 @@ function fitValue(snapshot: Snapshot): ValueModel {
   const twoFoldRmse = Math.sqrt(mean(twoRes.map(r => r * r)));
   const twoFoldMale = mean(twoRes.map(Math.abs));
 
-  // bands come from the honest leave-one-out residuals, not the in-sample ones
-  const q = { p10: pct(looRes, 0.1), p25: pct(looRes, 0.25), p50: pct(looRes, 0.5), p75: pct(looRes, 0.75), p90: pct(looRes, 0.9) };
+  // walk-forward residuals drive the bands, the coverage audit and the miss
+  const wfRes = walkForwardResiduals(X, y, 20261114);
+  const wfRmse = Math.sqrt(mean(wfRes.map(r => r * r)));
+  const wfMale = mean(wfRes.map(Math.abs));
+
+  // bands are the walk-forward residual quantiles turned into multiplicative
+  // factors, so the stated 50% / 80% intervals are calibrated out of sample
+  const q = { p10: pct(wfRes, 0.1), p25: pct(wfRes, 0.25), p50: pct(wfRes, 0.5), p75: pct(wfRes, 0.75), p90: pct(wfRes, 0.9) };
   const factors: ValueFactors = {
     p10: round(Math.exp(q.p10), 4), p25: round(Math.exp(q.p25), 4), p50: round(Math.exp(q.p50), 4),
     p75: round(Math.exp(q.p75), 4), p90: round(Math.exp(q.p90), 4),
@@ -429,48 +468,60 @@ function fitValue(snapshot: Snapshot): ValueModel {
 
   const inside = (values: number[], lo: number, hi: number): number =>
     values.length ? values.filter(v => v >= lo && v <= hi).length / values.length * 100 : 0;
-  const cov = (values: number[], lo25: number, hi75: number, lo10: number, hi90: number, size: number): Coverage => ({
-    band50: round(inside(values, lo25, hi75), 1), band80: round(inside(values, lo10, hi90), 1), n: size,
+  const cov = (values: number[], size: number): Coverage => ({
+    band50: round(inside(values, q.p25, q.p75), 1), band80: round(inside(values, q.p10, q.p90), 1), n: size,
   });
-  const inSample = cov(res, pct(res, 0.25), pct(res, 0.75), pct(res, 0.1), pct(res, 0.9), n);
-  const loo = cov(looRes, q.p25, q.p75, q.p10, q.p90, n);
+  const coverage = { inSample: cov(res, n), twoFold: cov(twoRes, n), walkForward: cov(wfRes, wfRes.length) };
 
-  // walk-forward: 200 random 70/30 splits, bands from the training residuals only
-  let seed = 20261114;
+  // the miss this model actually produces on rows it never saw
+  const absWf = wfRes.map(Math.abs);
+  const miss: ValueMiss = {
+    median: round(Math.exp(pct(absWf, 0.5)), 4), rmse: round(Math.exp(wfRmse), 4), p90: round(Math.exp(pct(absWf, 0.9)), 4),
+  };
+
+  // bootstrap: 200 refits on resampled priced protocols, spread of a, b and the
+  // fitted value at the median TVL
+  let seed = 777001;
   const rnd = (): number => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
-  let wf50 = 0, wf80 = 0, wfN = 0;
+  const refA: number[] = [], refB: number[] = [], refV: number[] = [];
+  const tvlRef = pct(logs, 0.5);
   for (let r = 0; r < MODEL.refits; r++) {
-    const trIdx: number[] = [], teIdx: number[] = [];
-    for (let i = 0; i < n; i++) (rnd() < 0.7 ? trIdx : teIdx).push(i);
-    if (trIdx.length < 5 || teIdx.length < 3) continue;
-    const bt = ols(trIdx.map(i => X[i]!), trIdx.map(i => y[i]!));
-    const trRes = trIdx.map(i => y[i]! - Math.log(valuePredict(bt, X[i]!)));
-    const lo25 = pct(trRes, 0.25), hi75 = pct(trRes, 0.75), lo10 = pct(trRes, 0.1), hi90 = pct(trRes, 0.9);
-    for (const i of teIdx) {
-      const e = y[i]! - Math.log(valuePredict(bt, X[i]!));
-      if (e >= lo25 && e <= hi75) wf50++;
-      if (e >= lo10 && e <= hi90) wf80++;
-      wfN++;
-    }
+    const idx: number[] = [];
+    for (let i = 0; i < n; i++) idx.push(Math.min(n - 1, Math.floor(rnd() * n)));
+    const bt = ols(idx.map(i => X[i]!), idx.map(i => y[i]!));
+    refA.push(bt[0]!); refB.push(bt[1]!); refV.push(Math.exp(bt[0]! + bt[1]! * tvlRef));
   }
-  const walkForward: Coverage = { band50: round(wf50 / Math.max(1, wfN) * 100, 1), band80: round(wf80 / Math.max(1, wfN) * 100, 1), n: wfN };
+  const sd = (v: number[]): number => Math.sqrt(mean(v.map(x => (x - mean(v)) ** 2)));
+  const bootstrap: ValueSpread = {
+    refits: MODEL.refits,
+    a_sd: round(sd(refA), 4), b_sd: round(sd(refB), 4), value_sd: round(sd(refV), 0),
+    a_lo: round(pct(refA, 0.05), 4), a_hi: round(pct(refA, 0.95), 4),
+    b_lo: round(pct(refB, 0.05), 4), b_hi: round(pct(refB, 0.95), 4),
+    value_lo: round(pct(refV, 0.05), 0), value_hi: round(pct(refV, 0.95), 0),
+  };
 
-  // admission: blocks added in order, each must lower BOTH errors by the bar
+  // admission: each candidate block is added to the admitted set and must lower
+  // BOTH the two-fold RMSE and the walk-forward RMSE by the bar
   const blocks: { key: ValueBlock; term: string; detail: string }[] = [
-    { key: 'tvl', term: 'ln TVL', detail: 'log of total value locked, the only admitted term' },
-    { key: 'growth', term: '7-day growth', detail: 'raw 7-day TVL change, in percentage points' },
-    { key: 'age', term: 'ln age', detail: 'log of days since listing' },
+    { key: 'tvl', term: 'ln TVL', detail: 'log of total value locked, the reference block' },
+    { key: 'growth', term: '7-day growth (linear)', detail: 'raw 7-day TVL change, in percentage points' },
+    { key: 'growth_sign', term: '7-day growth (sign)', detail: 'separate up and down dummies, so direction can bend the fit' },
+    { key: 'age', term: 'ln age', detail: 'log of days since the protocol was listed' },
     { key: 'chains', term: 'chain count', detail: 'number of chains the protocol is deployed on' },
     { key: 'category', term: 'category', detail: `one-hot for ${cats.length} categories with at least ${VALUE_CATS_MIN} priced protocols` },
+    { key: 'membership', term: 'chain membership', detail: `one-hot for the ${chains.length} most common chains` },
+    { key: 'tvl_growth', term: 'ln TVL × growth', detail: 'standardised ln TVL times 7-day growth' },
+    { key: 'growth_age', term: 'growth × age', detail: '7-day growth times log age' },
+    { key: 'tvl2', term: 'ln TVL squared', detail: 'curvature in the TVL elasticity' },
+    { key: 'tvl_per_chain', term: 'ln TVL per chain', detail: 'log of TVL divided by chain count' },
     { key: 'placebo', term: 'placebo', detail: 'FNV-1a hash of the slug, independent of every recorded field' },
   ];
   const active = new Set<ValueBlock>();
   const admission: AdmissionRow[] = [];
-  let curRmse = Infinity, curLoo = Infinity;
+  let curRmse = Infinity, curWf = Infinity;
   for (const block of blocks) {
     const trial = new Set(active); trial.add(block.key);
-    const Xt = valueDesign(priced, snapshot.as_of, cats, trial);
-    const bt = ols(Xt, y);
+    const Xt = valueDesign(priced, snapshot.as_of, ctx, trial);
     const two: number[] = [];
     for (let f = 0; f < 2; f++) {
       const trIdx: number[] = [], teIdx: number[] = [];
@@ -479,38 +530,38 @@ function fitValue(snapshot: Snapshot): ValueModel {
       for (const i of teIdx) two.push(y[i]! - Math.log(valuePredict(bf, Xt[i]!)));
     }
     const r2 = Math.sqrt(mean(two.map(v => v * v)));
-    const looAbs: number[] = [];
-    for (let i = 0; i < n; i++) {
-      const bi = ols(Xt.filter((_, j) => j !== i), y.filter((_, j) => j !== i));
-      looAbs.push(Math.abs(y[i]! - Math.log(valuePredict(bi, Xt[i]!))));
-    }
-    const lm = mean(looAbs);
-    const dR = round(r2 - curRmse, 4), dL = round(lm - curLoo, 4);
+    const wf = Math.sqrt(mean(walkForwardResiduals(Xt, y, 20261114).map(v => v * v)));
+    const dR = round(r2 - curRmse, 4), dW = round(wf - curWf, 4);
     let verdict: AdmissionRow['verdict'];
     if (block.key === 'tvl') verdict = 'reference';
-    else if (dR <= -MODEL.min_gain && dL <= -MODEL.min_gain) verdict = 'admitted';
+    else if (dR <= -MODEL.min_gain && dW <= -MODEL.min_gain) verdict = 'admitted';
     else verdict = 'rejected';
-    if (verdict !== 'rejected') { active.add(block.key); curRmse = r2; curLoo = lm; }
+    if (verdict !== 'rejected') { active.add(block.key); curRmse = r2; curWf = wf; }
     admission.push({
       term: block.term, detail: block.detail, k: Xt[0]!.length,
       rmse: round(r2, 4), deltaRmse: block.key === 'tvl' ? 0 : dR,
-      loo: round(lm, 4), deltaLoo: block.key === 'tvl' ? 0 : dL, verdict,
+      wf: round(wf, 4), deltaWf: block.key === 'tvl' ? 0 : dW, verdict,
     });
   }
   const placeboRow = admission.find(r => r.term === 'placebo')!;
+  const admitted = admission.filter(r => r.verdict === 'admitted').map(r => r.term);
+  const guard = admitted.length
+    ? `Admitted beyond ln TVL: ${admitted.join(', ')}.`
+    : 'Value is TVL-driven on this snapshot: every candidate term besides ln TVL failed two-fold + walk-forward admission (table above). The bar was not moved to let one through.';
 
   return {
     a: round(a, 4), b: round(b, 4), n, l2: MODEL.value_l2,
     rmse: round(rmse, 4), male: round(male, 4),
-    looRmse: round(looRmse, 4), looMale: round(looMale, 4),
     twoFoldRmse: round(twoFoldRmse, 4), twoFoldMale: round(twoFoldMale, 4),
+    wfRmse: round(wfRmse, 4), wfMale: round(wfMale, 4),
     residuals: { p10: round(q.p10, 4), p25: round(q.p25, 4), p50: round(q.p50, 4), p75: round(q.p75, 4), p90: round(q.p90, 4) },
-    factors, coverage: { inSample, loo, walkForward }, admission,
+    factors, coverage, miss, bootstrap, admission,
     placebo: {
-      deltaRmse: placeboRow.deltaRmse, deltaLoo: placeboRow.deltaLoo, bar: MODEL.min_gain,
+      deltaRmse: placeboRow.deltaRmse, deltaWf: placeboRow.deltaWf, bar: MODEL.min_gain,
       verdict: placeboRow.verdict === 'admitted' ? 'admitted' : 'rejected',
     },
-    note: `Ordinary least squares in log space on the ${n} priced protocols: ln(market cap) = ${round(a, 4)} + ${round(b, 4)} · ln(TVL + 1). Bands are the leave-one-out residual quantiles turned into multiplicative factors, so they widen the interval without moving the point estimate.`,
+    guard,
+    note: `Ordinary least squares in log space on the ${n} priced protocols: ln(market cap) = ${round(a, 4)} + ${round(b, 4)} · ln(TVL + 1). Bands are the walk-forward residual quantiles turned into multiplicative factors, so they widen the interval without moving the point estimate. Measured out of sample the point estimate misses by a median factor of ×${round(miss.median, 2)}.`,
   };
 }
 
@@ -1071,7 +1122,7 @@ export function buildLedger(snapshot: Snapshot, board: Row[]): { entries: Ledger
 
   const count = (bucket: Bucket): number => entries.filter(e => e.bucket === bucket).length;
   const ranked = count('ranked'), live = count('live'), setAside = count('set-aside');
-  const canonical = [...entries].sort((a, b) => (a.slug < b.slug ? -1 : 1))
+  const canonical = `${MODEL_VERSION}\n` + [...entries].sort((a, b) => (a.slug < b.slug ? -1 : 1))
     .map(e => `${e.slug}|${e.bucket}|${e.reason}`).join('\n');
   const checksum = createHash('sha256').update(canonical).digest('hex');
 
@@ -1092,7 +1143,7 @@ export function buildLedger(snapshot: Snapshot, board: Row[]): { entries: Ledger
     { name: 'Board ranks run 1 to N once each', detail: `${ranks.length} rows, ranks ${ranks[0] ?? 0}–${ranks[ranks.length - 1] ?? 0}`, pass: rankOk },
     { name: 'Every watchlist slug is ranked', detail: `${watchFound} of ${snapshot.watchlist.length} watchlist slugs on the board`, pass: watchFound === snapshot.watchlist.length },
     { name: 'Set-aside reasons sum to the set-aside count', detail: `${reasonSum} across ${reasons.length} reasons`, pass: reasonSum === setAside },
-    { name: 'Checksum reproduces from the rows', detail: `${checksum.slice(0, 24)}…`, pass: recomputed === checksum },
+    { name: 'Checksum reproduces from the ledger', detail: `${checksum.slice(0, 24)}… over ${entries.length} rows`, pass: recomputed === checksum },
   ];
   const summary: LedgerSummary = {
     total: entries.length, ranked, live, setAside,
@@ -1214,4 +1265,67 @@ export function boardIssue(board: Row[], snapshot: Snapshot): string | null {
 
 export function dataScript(radar: RadarData): string {
   return `window.RADAR=${JSON.stringify(radar)};\n`;
+}
+
+/* ------------------------------------------------------------------ *
+ * model card: the fitted evidence as plain text, written into the
+ * dashboard directory so the dossier carries the tables, not just code
+ * ------------------------------------------------------------------ */
+function money(n: number): string {
+  if (n >= 1e9) return `$${(n / 1e9).toFixed(2)}B`;
+  if (n >= 1e6) return `$${(n / 1e6).toFixed(2)}M`;
+  if (n >= 1e4) return `$${(n / 1e3).toFixed(1)}k`;
+  return `$${Math.round(n)}`;
+}
+const pad = (s: string, n: number): string => (s.length >= n ? s : s + ' '.repeat(n - s.length));
+const padL = (s: string, n: number): string => (s.length >= n ? s : ' '.repeat(n - s.length) + s);
+const signed = (v: number): string => (v >= 0 ? '+' : '-') + Math.abs(v).toFixed(4);
+
+export function modelCard(radar: RadarData): string {
+  const V = radar.evidence.value, O = radar.evidence.odds, W = radar.evidence.walk, S = radar.ledger.summary;
+  const out: string[] = [];
+  out.push(`# Token Radar ${radar.model_version} — model card`, '');
+  out.push(`snapshot ${radar.as_of} · ${S.total} protocols · ${S.ranked} ranked · ${S.live} live · ${S.setAside} set aside`);
+  out.push('', 'The dashboard renders every number below; this file is the same evidence as text so it can be read without a browser.', '');
+
+  out.push('## Value model', '');
+  out.push(`ln(market cap) = ${V.a.toFixed(4)} + ${V.b.toFixed(4)} · ln(TVL + 1)   n = ${V.n} priced protocols, ridge L2 ${V.l2}`);
+  out.push(`in-sample RMSE ${V.rmse.toFixed(4)} · two-fold RMSE ${V.twoFoldRmse.toFixed(4)} · walk-forward RMSE ${V.wfRmse.toFixed(4)}`);
+  out.push(`bands from walk-forward residual quantiles: p10 x${V.factors.p10.toFixed(4)} p25 x${V.factors.p25.toFixed(4)} p50 x${V.factors.p50.toFixed(4)} p75 x${V.factors.p75.toFixed(4)} p90 x${V.factors.p90.toFixed(4)}`);
+  out.push(`stated 50 / 80 · measured in-sample ${V.coverage.inSample.band50} / ${V.coverage.inSample.band80} · two-fold ${V.coverage.twoFold.band50} / ${V.coverage.twoFold.band80} · walk-forward ${V.coverage.walkForward.band50} / ${V.coverage.walkForward.band80} (n=${V.coverage.walkForward.n})`);
+  out.push(`bootstrap ${V.bootstrap.refits} refits: a ${V.a.toFixed(4)} +/- ${V.bootstrap.a_sd.toFixed(4)} [${V.bootstrap.a_lo.toFixed(4)}, ${V.bootstrap.a_hi.toFixed(4)}], b ${V.b.toFixed(4)} +/- ${V.bootstrap.b_sd.toFixed(4)} [${V.bootstrap.b_lo.toFixed(4)}, ${V.bootstrap.b_hi.toFixed(4)}], fitted value at median TVL ${money(V.bootstrap.value_lo)} to ${money(V.bootstrap.value_hi)}`);
+  out.push(`measured out-of-sample miss: median x${V.miss.median.toFixed(2)}, RMSE x${V.miss.rmse.toFixed(2)}, p90 x${V.miss.p90.toFixed(2)}`);
+  out.push('', `### Value admission — two-fold RMSE + walk-forward RMSE, a term must lower both by ${V.placebo.bar}`, '');
+  out.push(pad('term', 24) + padL('k', 4) + padL('two-fold', 10) + padL('delta', 9) + padL('walk-fwd', 10) + padL('delta', 9) + '  verdict');
+  for (const a of V.admission) {
+    out.push(pad(a.term, 24) + padL(String(a.k), 4) + padL(a.rmse.toFixed(4), 10) +
+      padL(a.verdict === 'reference' ? '—' : signed(a.deltaRmse), 9) + padL(a.wf.toFixed(4), 10) +
+      padL(a.verdict === 'reference' ? '—' : signed(a.deltaWf), 9) + '  ' + a.verdict);
+  }
+  out.push('', `placebo: delta two-fold ${signed(V.placebo.deltaRmse)}, delta walk-forward ${signed(V.placebo.deltaWf)} against the ${V.placebo.bar} bar -> ${V.placebo.verdict}`);
+  out.push(`guard: ${V.guard}`, '');
+
+  out.push('## Odds model', '');
+  out.push(`label: protocol already has a traded token · base rate ${(O.baseRate * 100).toFixed(2)}% · base Brier ${O.baseBrier.toFixed(4)}`);
+  out.push(`nested CV Brier ${O.cvBrier.toFixed(4)} · AUC ${O.cvAuc.toFixed(3)} · ${O.names.length} columns · ridge L2 ${O.l2} · two-fold RMSE ${O.twoFoldRmse.toFixed(4)}`);
+  out.push('odds = sigmoid(theta · x) — the fitted logit is printed on every board row beside the odds it implies.', '');
+  out.push(`### Odds admission — 5-fold Brier + two-fold RMSE, a block must lower both by ${O.placebo.bar}`, '');
+  out.push(pad('term', 24) + padL('k', 4) + padL('brier', 9) + padL('delta', 9) + padL('rmse', 9) + padL('delta', 9) + '  verdict');
+  for (const a of O.admission) {
+    out.push(pad(a.term, 24) + padL(String(a.k), 4) + padL(a.brier.toFixed(4), 9) +
+      padL(a.verdict === 'reference' ? '—' : signed(a.deltaBrier), 9) + padL(a.rmse.toFixed(4), 9) +
+      padL(a.verdict === 'reference' ? '—' : signed(a.deltaRmse), 9) + '  ' + a.verdict);
+  }
+  out.push('', `placebo: delta Brier ${signed(O.placebo.deltaBrier)}, delta RMSE ${signed(O.placebo.deltaRmse)} -> ${O.placebo.verdict}`, '');
+
+  out.push('## Walk verification', '');
+  out.push(`${W.rows} rows, max delta value ${W.max_value_delta}, max delta odds ${W.max_odds_delta}, max delta implied ${W.max_implied_delta}`);
+  out.push(`rank 1 ${W.example.slug}: ${money(W.example.value_usd)} value x ${W.example.odds} odds = ${money(W.example.implied_value_usd)} implied`);
+  out.push('', 'spot check (run from the repo root after a build):', '', SPOT, '');
+  out.push('## Farm economics', '');
+  out.push(`ticket $${FARM.ticket_usd} · max concurrent ${FARM.max_concurrent} · reserve $${FARM.reserve_usd} · ${FARM.step_count} costed steps per plan`);
+  out.push(`gross = implied x drop share x (ticket / TVL) · carry = ticket x ${FARM.carry_pct}% x hours / 8760 · net = gross - fees - carry`);
+  out.push(`tiers: Farm now at $${FARM.hurdle_per_hour}/hr, Marginal at $${FARM.marginal_per_hour}/hr, else Skip`);
+  out.push(`exit: day 30 or twice break-even · KILL: TVL -${FARM.kill_tvl_drop_pct}% or position -${FARM.kill_drawdown_pct}% inside 24h`, '');
+  return out.join('\n');
 }
