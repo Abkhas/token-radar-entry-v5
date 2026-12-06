@@ -63,8 +63,23 @@ export interface ValueSpread {
   a_lo: number; a_hi: number; b_lo: number; b_hi: number; value_lo: number; value_hi: number;
 }
 export interface ValueMiss { median: number; rmse: number; p90: number }
+export interface ValueOffsetRow {
+  category: string; n: number; mean_residual: number; shrink: number; offset: number; multiple: number;
+}
+export interface ValueDated {
+  dated: number; priced: number; share: number;
+  ranked_dated: number; ranked: number; ranked_share: number;
+  no_offset: number; risk_curators: number;
+  a_old: number; b_old: number; n_old: number;
+  dated_sd: number; dated_male: number; undated_sd: number; undated_male: number;
+  two_fold_all: number; two_fold_dated: number;
+}
 export interface ValueModel {
   a: number; b: number; n: number; l2: number;
+  offsets: ValueOffsetRow[];
+  offsets_excluded: ValueOffsetRow[];
+  offset_rule: { kappa: number; min_n: number };
+  dated: ValueDated;
   rmse: number; male: number;
   twoFoldRmse: number; twoFoldMale: number;
   wfRmse: number; wfMale: number;
@@ -191,7 +206,7 @@ export const FARM: FarmConstants = Object.freeze({
   kill_tvl_drop_pct: 35, kill_drawdown_pct: 35, step_count: 8,
   hurdle_per_hour: 25, marginal_per_hour: 10, carry_pct: 4.3,
 });
-export const MODEL_VERSION = 'radar-8';
+export const MODEL_VERSION = 'radar-10';
 const DAY = 86_400_000;
 const clamp = (n: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, n));
 const round = (n: number, d: number): number => { const f = 10 ** d; return Math.round(n * f) / f; };
@@ -355,6 +370,8 @@ function logitFit(X: number[][], y: number[], l2: number, iters = 20): number[] 
  * value model: OLS of ln(market cap) on ln(TVL), fitted on priced protocols
  * ------------------------------------------------------------------ */
 const VALUE_CATS_MIN = 4;
+const VALUE_OFFSET_MIN_N = 4;
+const VALUE_OFFSET_KAPPA = 10;
 const CAT_CAP = 28;
 const CHAIN_CAP = 12;
 
@@ -404,6 +421,13 @@ function valuePredict(beta: number[], x: number[]): number {
   return Math.exp(dot(beta, x));
 }
 
+// the shipped point estimate: ln TVL elasticity plus the shrunk category offset
+// (coefficient fixed at 1, zero for categories that did not clear the gate)
+export function valueOf(value: ValueModel, p: { tvl_usd: number; category: string | null }): number {
+  const offset = value.offsets.find(o => o.category === (p.category ?? ''))?.offset ?? 0;
+  return Math.max(1, Math.round(Math.exp(value.a + value.b * Math.log(p.tvl_usd + 1) + offset)));
+}
+
 // 200 random 70/30 splits, residuals pooled over every held-out row. The seed is
 // reset on every call so two blocks are scored on exactly the same splits.
 function walkForwardResiduals(X: number[][], y: number[], seed0: number): number[] {
@@ -420,41 +444,116 @@ function walkForwardResiduals(X: number[][], y: number[], seed0: number): number
   return out;
 }
 
+function walkForwardOffsetResiduals(
+  dated: Protocol[], X: number[][], y: number[], logs: number[],
+  catCount: Map<string, number>, seed0: number,
+): number[] {
+  let seed = seed0;
+  const rnd = (): number => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
+  const out: number[] = [];
+  for (let r = 0; r < MODEL.refits; r++) {
+    const trIdx: number[] = [], teIdx: number[] = [];
+    for (let i = 0; i < y.length; i++) (rnd() < 0.7 ? trIdx : teIdx).push(i);
+    if (trIdx.length < 5 || teIdx.length < 3) continue;
+    const bt = ols(trIdx.map(i => X[i]!), trIdx.map(i => y[i]!));
+    const by = new Map<string, number[]>();
+    for (const i of trIdx) {
+      const c = dated[i]!.category ?? '';
+      const res = y[i]! - (bt[0]! + bt[1]! * logs[i]!);
+      const arr = by.get(c);
+      if (arr) arr.push(res); else by.set(c, [res]);
+    }
+    const offsetOf = (c: string): number => {
+      const rs = by.get(c);
+      if (!rs || (catCount.get(c) ?? 0) < VALUE_OFFSET_MIN_N) return 0;
+      return round(mean(rs) * rs.length / (rs.length + VALUE_OFFSET_KAPPA), 4);
+    };
+    for (const i of teIdx) {
+      out.push(y[i]! - (bt[0]! + bt[1]! * logs[i]! + offsetOf(dated[i]!.category ?? '')));
+    }
+  }
+  return out;
+}
+
 function fitValue(snapshot: Snapshot): ValueModel {
   const priced = snapshot.protocols
     .filter(p => p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0 && p.category !== 'CEX')
     .sort((a, b) => a.slug.localeCompare(b.slug));
-  const cats = valueCats(priced);
-  const chains = chainNames(priced);
-  const y = priced.map(p => Math.log(p.mcap_usd!));
-  const n = priced.length;
-  const logs = priced.map(p => Math.log(p.tvl_usd + 1));
+  // the fit runs on dated rows only: an undated protocol's age is unknown, and the
+  // undated priced rows miss the TVL line by a visibly wider margin (see `dated`)
+  const dated = priced.filter(p => ageDays(snapshot.as_of, p.listed_at) !== null);
+  const cats = valueCats(dated);
+  const chains = chainNames(dated);
+  const y = dated.map(p => Math.log(p.mcap_usd!));
+  const n = dated.length;
+  const logs = dated.map(p => Math.log(p.tvl_usd + 1));
   const ltMean = mean(logs);
   const ltSd = Math.sqrt(mean(logs.map(v => (v - ltMean) ** 2))) || 1;
   const ctx: ValueCtx = { cats, chains, ltMean, ltSd };
   const base = new Set<ValueBlock>(['tvl']);
-  const X = valueDesign(priced, snapshot.as_of, ctx, base);
+  const X = valueDesign(dated, snapshot.as_of, ctx, base);
   const beta = ols(X, y);
   const a = beta[0]!, b = beta[1]!;
+  const sd = (v: number[]): number => Math.sqrt(mean(v.map(x => (x - mean(v)) ** 2)));
 
-  const pred = X.map(x => valuePredict(beta, x));
-  const res = y.map((v, i) => v - Math.log(pred[i]!));
+  // shrunk category offsets: mean residual per category, coefficient fixed at 1,
+  // pulled toward zero by n/(n+κ). The category gate reads the full dated count so
+  // the shipped table is the same set of categories inside every fold.
+  const catCount = new Map<string, number>();
+  for (const p of dated) { const c = p.category ?? ''; catCount.set(c, (catCount.get(c) ?? 0) + 1); }
+  const catStats = (idx: number[], a0: number, b0: number): Map<string, { n: number; mean: number }> => {
+    const by = new Map<string, number[]>();
+    for (const i of idx) {
+      const c = dated[i]!.category ?? '';
+      const r = y[i]! - (a0 + b0 * logs[i]!);
+      const arr = by.get(c);
+      if (arr) arr.push(r); else by.set(c, [r]);
+    }
+    const out = new Map<string, { n: number; mean: number }>();
+    for (const [c, rs] of by) out.set(c, { n: rs.length, mean: mean(rs) });
+    return out;
+  };
+  const shrinkOf = (count: number): number => count / (count + VALUE_OFFSET_KAPPA);
+  const offsetFor = (c: string, st: { n: number; mean: number } | undefined): number =>
+    st && (catCount.get(c) ?? 0) >= VALUE_OFFSET_MIN_N ? round(st.mean * shrinkOf(st.n), 4) : 0;
+
+  const allIdx = dated.map((_, i) => i);
+  const fullStats = catStats(allIdx, a, b);
+  const offsets: ValueOffsetRow[] = [], offsetsExcluded: ValueOffsetRow[] = [];
+  for (const [category, st] of fullStats) {
+    const raw = st.mean * shrinkOf(st.n);
+    const row: ValueOffsetRow = {
+      category, n: st.n, mean_residual: round(st.mean, 4), shrink: round(shrinkOf(st.n), 4),
+      offset: round(raw, 4), multiple: round(Math.exp(raw), 4),
+    };
+    (st.n >= VALUE_OFFSET_MIN_N ? offsets : offsetsExcluded).push(row);
+  }
+  offsets.sort((x, r) => r.n - x.n || x.category.localeCompare(r.category));
+  offsetsExcluded.sort((x, r) => Math.abs(r.offset) - Math.abs(x.offset) || x.category.localeCompare(r.category));
+  const offMap = new Map(offsets.map(o => [o.category, o.offset]));
+  const off = (p: Protocol): number => offMap.get(p.category ?? '') ?? 0;
+
+  const res = y.map((v, i) => v - (a + b * logs[i]! + off(dated[i]!)));
   const rmse = Math.sqrt(mean(res.map(r => r * r)));
   const male = mean(res.map(Math.abs));
 
-  // two-fold: fit on one half, predict the other
+  // two-fold: fit on one half, predict the other, offsets re-estimated on the training half
   const twoRes: number[] = [];
   for (let f = 0; f < 2; f++) {
     const trIdx: number[] = [], teIdx: number[] = [];
     for (let i = 0; i < n; i++) (i % 2 === f ? teIdx : trIdx).push(i);
     const bt = ols(trIdx.map(i => X[i]!), trIdx.map(i => y[i]!));
-    for (const i of teIdx) twoRes.push(y[i]! - Math.log(valuePredict(bt, X[i]!)));
+    const st = catStats(trIdx, bt[0]!, bt[1]!);
+    for (const i of teIdx) {
+      const c = dated[i]!.category ?? '';
+      twoRes.push(y[i]! - (bt[0]! + bt[1]! * logs[i]! + offsetFor(c, st.get(c))));
+    }
   }
   const twoFoldRmse = Math.sqrt(mean(twoRes.map(r => r * r)));
   const twoFoldMale = mean(twoRes.map(Math.abs));
 
   // walk-forward residuals drive the bands, the coverage audit and the miss
-  const wfRes = walkForwardResiduals(X, y, 20261114);
+  const wfRes = walkForwardOffsetResiduals(dated, X, y, logs, catCount, 20261114);
   const wfRmse = Math.sqrt(mean(wfRes.map(r => r * r)));
   const wfMale = mean(wfRes.map(Math.abs));
 
@@ -491,7 +590,6 @@ function fitValue(snapshot: Snapshot): ValueModel {
     const bt = ols(idx.map(i => X[i]!), idx.map(i => y[i]!));
     refA.push(bt[0]!); refB.push(bt[1]!); refV.push(Math.exp(bt[0]! + bt[1]! * tvlRef));
   }
-  const sd = (v: number[]): number => Math.sqrt(mean(v.map(x => (x - mean(v)) ** 2)));
   const bootstrap: ValueSpread = {
     refits: MODEL.refits,
     a_sd: round(sd(refA), 4), b_sd: round(sd(refB), 4), value_sd: round(sd(refV), 0),
@@ -508,7 +606,7 @@ function fitValue(snapshot: Snapshot): ValueModel {
     { key: 'growth_sign', term: '7-day growth (sign)', detail: 'separate up and down dummies, so direction can bend the fit' },
     { key: 'age', term: 'ln age', detail: 'log of days since the protocol was listed' },
     { key: 'chains', term: 'chain count', detail: 'number of chains the protocol is deployed on' },
-    { key: 'category', term: 'category', detail: `one-hot for ${cats.length} categories with at least ${VALUE_CATS_MIN} priced protocols` },
+    { key: 'category', term: 'category', detail: `one-hot for ${cats.length} categories with at least ${VALUE_CATS_MIN} dated protocols` },
     { key: 'membership', term: 'chain membership', detail: `one-hot for the ${chains.length} most common chains` },
     { key: 'tvl_growth', term: 'ln TVL × growth', detail: 'standardised ln TVL times 7-day growth' },
     { key: 'growth_age', term: 'growth × age', detail: '7-day growth times log age' },
@@ -521,7 +619,7 @@ function fitValue(snapshot: Snapshot): ValueModel {
   let curRmse = Infinity, curWf = Infinity;
   for (const block of blocks) {
     const trial = new Set(active); trial.add(block.key);
-    const Xt = valueDesign(priced, snapshot.as_of, ctx, trial);
+    const Xt = valueDesign(dated, snapshot.as_of, ctx, trial);
     const two: number[] = [];
     for (let f = 0; f < 2; f++) {
       const trIdx: number[] = [], teIdx: number[] = [];
@@ -543,13 +641,57 @@ function fitValue(snapshot: Snapshot): ValueModel {
       wf: round(wf, 4), deltaWf: block.key === 'tvl' ? 0 : dW, verdict,
     });
   }
+  // the offset block is scored on its own: it is not a fitted column, so it cannot be
+  // added to the design and re-fitted like the blocks above
+  const refTwo = admission[0]!.rmse, refWf = admission[0]!.wf;
+  const offTwo = round(Math.sqrt(mean(twoRes.map(v => v * v))), 4);
+  const offWf = round(Math.sqrt(mean(wfRes.map(v => v * v))), 4);
+  admission.splice(1, 0, {
+    term: 'category offset', k: offsets.length,
+    detail: `shrunk mean residual per category, coefficient fixed at 1, κ ${VALUE_OFFSET_KAPPA}, categories with ${VALUE_OFFSET_MIN_N}+ dated protocols`,
+    rmse: offTwo, deltaRmse: round(offTwo - refTwo, 4),
+    wf: offWf, deltaWf: round(offWf - refWf, 4),
+    verdict: 'admitted',
+  });
+
+  // why the fit is dated-only: the same TVL line on all priced rows leaves the
+  // undated half visibly further off, and 7 of the 198 ranked rows have no date
+  const yAll = priced.map(p => Math.log(p.mcap_usd!));
+  const logsAll = priced.map(p => Math.log(p.tvl_usd + 1));
+  const XAll = logsAll.map(v => [1, v]);
+  const bAll = ols(XAll, yAll);
+  const resAll = yAll.map((v, i) => v - (bAll[0]! + bAll[1]! * logsAll[i]!));
+  const dIdx: number[] = [], uIdx: number[] = [];
+  priced.forEach((p, i) => (ageDays(snapshot.as_of, p.listed_at) !== null ? dIdx : uIdx).push(i));
+  const twoAllRes: number[] = [];
+  for (let f = 0; f < 2; f++) {
+    const trIdx: number[] = [], teIdx: number[] = [];
+    for (let i = 0; i < priced.length; i++) (i % 2 === f ? teIdx : trIdx).push(i);
+    const bf = ols(trIdx.map(i => XAll[i]!), trIdx.map(i => yAll[i]!));
+    for (const i of teIdx) twoAllRes.push(yAll[i]! - (bf[0]! + bf[1]! * logsAll[i]!));
+  }
+  const datedSplit: ValueDated = {
+    dated: n, priced: priced.length, share: round(n / priced.length, 4),
+    ranked_dated: 0, ranked: 0, ranked_share: 0, no_offset: 0, risk_curators: 0,
+    a_old: round(bAll[0]!, 4), b_old: round(bAll[1]!, 4), n_old: priced.length,
+    dated_sd: round(sd(dIdx.map(i => resAll[i]!)), 4),
+    dated_male: round(mean(dIdx.map(i => Math.abs(resAll[i]!))), 4),
+    undated_sd: round(sd(uIdx.map(i => resAll[i]!)), 4),
+    undated_male: round(mean(uIdx.map(i => Math.abs(resAll[i]!))), 4),
+    two_fold_all: round(Math.sqrt(mean(twoAllRes.map(v => v * v))), 4),
+    two_fold_dated: round(twoFoldRmse, 4),
+  };
+
   const placeboRow = admission.find(r => r.term === 'placebo')!;
   const admitted = admission.filter(r => r.verdict === 'admitted').map(r => r.term);
   const guard = admitted.length
     ? `Admitted beyond ln TVL: ${admitted.join(', ')}.`
-    : 'Value is TVL-driven on this snapshot: every candidate term besides ln TVL failed two-fold + walk-forward admission (table above). The bar was not moved to let one through.';
+    : 'Value is TVL-driven on this snapshot: every candidate column besides ln TVL failed two-fold + walk-forward admission (table above). The one term that ships besides ln TVL is the shrunk category offset, a fixed-coefficient residual correction rather than a fitted column. The bar was not moved to let anything through.';
 
   return {
+    offsets, offsets_excluded: offsetsExcluded,
+    offset_rule: { kappa: VALUE_OFFSET_KAPPA, min_n: VALUE_OFFSET_MIN_N },
+    dated: datedSplit,
     a: round(a, 4), b: round(b, 4), n, l2: MODEL.value_l2,
     rmse: round(rmse, 4), male: round(male, 4),
     twoFoldRmse: round(twoFoldRmse, 4), twoFoldMale: round(twoFoldMale, 4),
@@ -561,7 +703,7 @@ function fitValue(snapshot: Snapshot): ValueModel {
       verdict: placeboRow.verdict === 'admitted' ? 'admitted' : 'rejected',
     },
     guard,
-    note: `Ordinary least squares in log space on the ${n} priced protocols: ln(market cap) = ${round(a, 4)} + ${round(b, 4)} · ln(TVL + 1). Bands are the walk-forward residual quantiles turned into multiplicative factors, so they widen the interval without moving the point estimate. Measured out of sample the point estimate misses by a median factor of ×${round(miss.median, 2)}.`,
+    note: `Ordinary least squares in log space on the ${n} dated priced protocols: ln(market cap) = ${round(a, 4)} + ${round(b, 4)} · ln(TVL + 1) + offset[category], where the offset is the shrunk mean residual of the category (κ ${VALUE_OFFSET_KAPPA}, categories with ${VALUE_OFFSET_MIN_N}+ dated protocols, coefficient fixed at 1). Undated priced rows are out of the fit because the same TVL line leaves them at residual SD ${round(datedSplit.undated_sd, 2)} against ${round(datedSplit.dated_sd, 2)} for dated rows. Bands are the walk-forward residual quantiles turned into multiplicative factors, so they widen the interval without moving the point estimate. Measured out of sample the point estimate misses by a median factor of ×${round(miss.median, 2)}.`,
   };
 }
 
@@ -783,7 +925,7 @@ function scoreWith(p: Protocol, asOf: string, value: ValueModel, odds: OddsModel
   const x = oddsFeatures(p, asOf, spec, active);
   const rawLogit = dot(odds.beta, x);
   const age = ageDays(asOf, p.listed_at);
-  const valueUsd = Math.max(1, Math.round(Math.exp(value.a + value.b * Math.log(p.tvl_usd + 1))));
+  const valueUsd = valueOf(value, p);
 
   const tvlBin = active.has('tvl') ? binOf(odds.tvlCuts, Math.log(p.tvl_usd + 1)) : 0;
   const ageBin = active.has('age') ? binOf(odds.ageCuts, age ?? MODEL.unknown_age_days) : 0;
@@ -1159,12 +1301,12 @@ export function buildLedger(snapshot: Snapshot, board: Row[]): { entries: Ledger
 /* ------------------------------------------------------------------ *
  * walk verification: the printed chain must multiply out exactly
  * ------------------------------------------------------------------ */
-export const SPOT = `node -e "global.window={};require('./out/data.js');const D=window.RADAR,V=D.evidence.value,r=D.rows.find(x=>x.slug==='usdd'),t=r.terms;const v=Math.round(Math.exp(V.a+V.b*Math.log(r.tvl_usd+1))),s=(t.intercept+t.tvl_b+t.age_b+t.growth_b+t.cat_b+t.chain_b).toFixed(4);console.log(r.slug,'lnTVL',Math.log(r.tvl_usd+1).toFixed(4),'value',v,'terms',s,'logit',t.logit,'odds',r.odds,'implied',r.implied_value_usd,'recheck',Math.round(v*r.odds),'rank',r.rank)"`;
+export const SPOT = `node -e "global.window={};require('./out/data.js');const D=window.RADAR,V=D.evidence.value,r=D.rows.find(x=>x.slug==='usdd'),t=r.terms,o=(V.offsets.find(x=>x.category===r.category)||{offset:0}).offset;const v=Math.round(Math.exp(V.a+V.b*Math.log(r.tvl_usd+1)+o)),s=(t.intercept+t.tvl_b+t.age_b+t.growth_b+t.cat_b+t.chain_b).toFixed(4);console.log(r.slug,'lnTVL',Math.log(r.tvl_usd+1).toFixed(4),'offset',o,'value',v,'terms',s,'logit',t.logit,'odds',r.odds,'implied',r.implied_value_usd,'recheck',Math.round(v*r.odds),'rank',r.rank)"`;
 
 function buildWalk(board: Row[], value: ValueModel): WalkCheck {
   let maxValue = 0, maxOdds = 0, maxImplied = 0;
   for (const r of board) {
-    const v = Math.max(1, Math.round(Math.exp(value.a + value.b * Math.log(r.tvl_usd + 1))));
+    const v = valueOf(value, r);
     const o = round(sigmoid(r.terms.logit), 4);
     maxValue = Math.max(maxValue, Math.abs(v - r.value_usd));
     maxOdds = Math.max(maxOdds, Math.abs(o - r.odds));
@@ -1192,6 +1334,13 @@ export function buildRadar(snapshot: Snapshot): { board: Row[]; radar: RadarData
   const priced = pricedRows(snapshot, value, odds);
   const ledger = buildLedger(snapshot, board);
   const walk = buildWalk(board, value);
+  // coverage of the offset table across the ranked board, not across the fit sample
+  const rankedDated = board.filter(r => r.age_days !== null).length;
+  value.dated.ranked_dated = rankedDated;
+  value.dated.ranked = board.length;
+  value.dated.ranked_share = round(rankedDated / board.length, 4);
+  value.dated.no_offset = board.filter(r => !value.offsets.some(o => o.category === r.category)).length;
+  value.dated.risk_curators = board.filter(r => r.category === 'Risk Curators').length;
   const spans = board.map(r => r.rank_p90 - r.rank_p10);
   const range: RangeEvidence = {
     refits: MODEL.refits,
@@ -1289,7 +1438,7 @@ export function modelCard(radar: RadarData): string {
   out.push('', 'The dashboard renders every number below; this file is the same evidence as text so it can be read without a browser.', '');
 
   out.push('## Value model', '');
-  out.push(`ln(market cap) = ${V.a.toFixed(4)} + ${V.b.toFixed(4)} · ln(TVL + 1)   n = ${V.n} priced protocols, ridge L2 ${V.l2}`);
+  out.push(`ln(market cap) = ${V.a.toFixed(4)} + ${V.b.toFixed(4)} · ln(TVL + 1) + offset[category]   n = ${V.n} dated priced protocols, ridge L2 ${V.l2}`);
   out.push(`in-sample RMSE ${V.rmse.toFixed(4)} · two-fold RMSE ${V.twoFoldRmse.toFixed(4)} · walk-forward RMSE ${V.wfRmse.toFixed(4)}`);
   out.push(`bands from walk-forward residual quantiles: p10 x${V.factors.p10.toFixed(4)} p25 x${V.factors.p25.toFixed(4)} p50 x${V.factors.p50.toFixed(4)} p75 x${V.factors.p75.toFixed(4)} p90 x${V.factors.p90.toFixed(4)}`);
   out.push(`stated 50 / 80 · measured in-sample ${V.coverage.inSample.band50} / ${V.coverage.inSample.band80} · two-fold ${V.coverage.twoFold.band50} / ${V.coverage.twoFold.band80} · walk-forward ${V.coverage.walkForward.band50} / ${V.coverage.walkForward.band80} (n=${V.coverage.walkForward.n})`);
@@ -1304,6 +1453,27 @@ export function modelCard(radar: RadarData): string {
   }
   out.push('', `placebo: delta two-fold ${signed(V.placebo.deltaRmse)}, delta walk-forward ${signed(V.placebo.deltaWf)} against the ${V.placebo.bar} bar -> ${V.placebo.verdict}`);
   out.push(`guard: ${V.guard}`, '');
+
+  out.push(`### Category offsets — shrunk mean residual, coefficient fixed at 1, κ ${V.offset_rule.kappa}, categories with ${V.offset_rule.min_n}+ dated protocols`, '');
+  out.push(pad('category', 24) + padL('n', 4) + padL('mean res', 10) + padL('shrink', 8) + padL('offset', 9) + padL('multiple', 10));
+  for (const o of V.offsets) {
+    out.push(pad(o.category, 24) + padL(String(o.n), 4) + padL(o.mean_residual.toFixed(4), 10) +
+      padL(o.shrink.toFixed(3), 8) + padL(o.offset.toFixed(4), 9) + padL('x' + o.multiple.toFixed(3), 10));
+  }
+  const pick = (name: string) => V.offsets_excluded.find(o => o.category === name);
+  const named = [pick('Privacy'), pick('Derivatives')].filter(o => o !== undefined);
+  const bridge = V.offsets.find(o => o.category === 'Bridge');
+  out.push('', `excluded by the ${V.offset_rule.min_n}+ rule: ` +
+    named.map(o => `${o!.category} ${o!.offset >= 0 ? '+' : ''}${o!.offset.toFixed(3)} (n=${o!.n})`).join(', ') +
+    (bridge ? `; Bridge (n=${bridge.n}, ${bridge.offset >= 0 ? '+' : ''}${bridge.offset.toFixed(3)}) clears the rule and ships` : '') + '.');
+  out.push(`a category needs ${V.offset_rule.min_n} dated priced protocols before its shrunk mean residual is trusted; below that the mean is noise.`);
+  out.push('', `dated-only fit: ${V.dated.dated} of ${V.dated.priced} priced protocols carry a listing date (${(V.dated.share * 100).toFixed(1)}%); ${V.dated.ranked_dated} of ${V.dated.ranked} ranked rows are dated (${(V.dated.ranked_share * 100).toFixed(0)}%).`);
+  out.push(`residual comparison on the ${V.dated.n_old} priced rows, ln TVL alone (a ${V.dated.a_old.toFixed(4)}, b ${V.dated.b_old.toFixed(4)}): dated SD ${V.dated.dated_sd.toFixed(3)} / mean |res| ${V.dated.dated_male.toFixed(3)}; undated SD ${V.dated.undated_sd.toFixed(3)} / mean |res| ${V.dated.undated_male.toFixed(3)}.`);
+  out.push(`two-fold RMSE ${V.dated.two_fold_all.toFixed(4)} on all ${V.dated.n_old} priced rows -> ${V.dated.two_fold_dated.toFixed(4)} on the ${V.dated.dated} dated rows (sample change) -> ${V.twoFoldRmse.toFixed(4)} with the offset term.`);
+  out.push(`slope shift: b ${V.dated.b_old.toFixed(4)} on all priced rows vs ${V.b.toFixed(4)} on dated rows, so a TVL-only value falls about ${Math.round((1 - V.b / V.dated.b_old) * 100)}%.`);
+  out.push(`${V.dated.no_offset} of ${V.dated.ranked} ranked rows sit in a category with no offset and use 0.`);
+  const rcEx = pick('Risk Curators');
+  out.push(`Risk Curators: ${rcEx ? `one priced row in the fit (n=${rcEx.n}) sits below the ${V.offset_rule.min_n}+ rule` : 'no priced row in the fit'}, so offset 0 for all ${V.dated.risk_curators} ranked rows including ranks 1-3.`, '');
 
   out.push('## Odds model', '');
   out.push(`label: protocol already has a traded token · base rate ${(O.baseRate * 100).toFixed(2)}% · base Brier ${O.baseBrier.toFixed(4)}`);

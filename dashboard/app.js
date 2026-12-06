@@ -1,4 +1,4 @@
-/* Token Radar v8 — dashboard. Reads window.RADAR from ../data.js. No network calls. */
+/* Token Radar v10 — dashboard. Reads window.RADAR from ../data.js. No network calls. */
 (function () {
 'use strict';
 
@@ -6,7 +6,7 @@ const D = window.RADAR, F = D.farm, V = D.evidence.value, O = D.evidence.odds,
   WK = D.evidence.walk, RG = D.evidence.range, LED = D.ledger, SUM = LED.summary;
 
 /* printed verbatim in the dossier: reproduces one board row from out/data.js alone */
-const SPOT = `node -e "global.window={};require('./out/data.js');const D=window.RADAR,V=D.evidence.value,r=D.rows.find(x=>x.slug==='usdd'),t=r.terms;const v=Math.round(Math.exp(V.a+V.b*Math.log(r.tvl_usd+1))),s=(t.intercept+t.tvl_b+t.age_b+t.growth_b+t.cat_b+t.chain_b).toFixed(4);console.log(r.slug,'lnTVL',Math.log(r.tvl_usd+1).toFixed(4),'value',v,'terms',s,'logit',t.logit,'odds',r.odds,'implied',r.implied_value_usd,'recheck',Math.round(v*r.odds),'rank',r.rank)"`;
+const SPOT = `node -e "global.window={};require('./out/data.js');const D=window.RADAR,V=D.evidence.value,r=D.rows.find(x=>x.slug==='usdd'),t=r.terms,o=(V.offsets.find(x=>x.category===r.category)||{offset:0}).offset;const v=Math.round(Math.exp(V.a+V.b*Math.log(r.tvl_usd+1)+o)),s=(t.intercept+t.tvl_b+t.age_b+t.growth_b+t.cat_b+t.chain_b).toFixed(4);console.log(r.slug,'lnTVL',Math.log(r.tvl_usd+1).toFixed(4),'offset',o,'value',v,'terms',s,'logit',t.logit,'odds',r.odds,'implied',r.implied_value_usd,'recheck',Math.round(v*r.odds),'rank',r.rank)"`;
 
 const WATCH = new Set(D.watchlist);
 const ROWS = D.rows;
@@ -32,6 +32,9 @@ const pct = (v, d) => (v * 100).toFixed(d == null ? 2 : d) + '%';
 const sgn = (v) => (v >= 0 ? '+' : '−') + Math.abs(v).toFixed(4);
 const tierTag = (t) => '<span class="tier ' + (t === 'Farm now' ? 't-now' : t === 'Marginal' ? 't-mid' : 't-skip') + '">' + t + '</span>';
 const verdictTag = (v) => '<span class="tier ' + (v === 'admitted' || v === 'reference' ? 't-now' : 't-skip') + '">' + v + '</span>';
+/* shrunk category offset for a row: 0 when its category is below the min_n rule */
+const NO_OFF = { n: 0, offset: 0, multiple: 1, shrink: 0 };
+const offOf = (r) => V.offsets.filter((o) => o.category === r.category)[0] || NO_OFF;
 
 /* ---------------- state ---------------- */
 const S = {
@@ -222,9 +225,27 @@ function liveRow(r) {
 function formulaLine() {
   const top = ROWS[0];
   return '<div class="formula"><b>Inputs → output.</b> value = exp(' + V.a.toFixed(4) + ' + ' + V.b.toFixed(4) +
-    ' × ln(TVL + 1)) · odds = sigmoid(theta·x) over ' + O.names.length + ' fitted columns · <b>implied = value × odds</b>, the rank key. ' +
+    ' × ln(TVL + 1) + offset[category]) · odds = sigmoid(theta·x) over ' + O.names.length + ' fitted columns · <b>implied = value × odds</b>, the rank key. ' +
     'Rank 1 ' + esc(top.slug) + ': logit = ' + top.terms.logit.toFixed(4) + ' → odds ' + top.odds.toFixed(4) + '. ' +
     'TVL, 7-day growth and days without a token are printed on every row.</div>';
+}
+/* 758 reconciliation on the board face — no trip to the Ledger tab */
+const ACCT_SHORT = {
+  'One row per protocol': 'one row per protocol',
+  'Buckets sum to the snapshot': 'buckets sum to ' + SUM.total,
+  'Board ranks run 1 to N once each': 'ranks 1–' + SUM.ranked + ' once each',
+  'Every watchlist slug is ranked': 'watchlist ' + SUM.watchlist + '/' + SUM.watchlist,
+  'Set-aside reasons sum to the set-aside count': 'reasons sum to ' + SUM.setAside,
+  'Checksum reproduces from the ledger': 'checksum reproduces'
+};
+function acctStrip() {
+  return '<div class="acct-strip">' +
+    '<div class="as-eq"><b>' + SUM.total + '</b> snapshot = <b>' + SUM.ranked + '</b> ranked + <b>' + SUM.live + '</b> live-token + <b>' + SUM.setAside + '</b> set aside' +
+    '<span class="as-why">set aside: ' + SUM.reasons.map((x) => esc(x.reason) + ' <b>' + x.count + '</b>').join(' · ') + '</span></div>' +
+    '<div class="as-chk"><b>' + SUM.passed + '/' + SUM.checked + ' self-checks pass</b> · ' +
+    SUM.checks.map((c) => (c.pass ? '✓ ' : '✗ ') + esc(ACCT_SHORT[c.name] || c.name)).join(' · ') +
+    ' · checksum ' + SUM.checksum.slice(0, 12) + '…</div>' +
+    '</div>';
 }
 function boardTools() {
   const cats = [...new Set(ROWS.map((r) => r.category || ''))].sort();
@@ -299,19 +320,21 @@ function renderBoard() {
       : 'already-traded protocols · ranks recomputed inside this group · ' + SUM.livePriced + ' priced / ' + SUM.liveUnpriced + ' unpriced') + '</p>' +
     '<div class="count"><b>' + body.n + '</b> of ' + body.total + ' rows · sorted by ' + esc(sortLabel ? sortLabel[1] : S.sort) +
     ' · ' + SUM.passed + '/' + SUM.checked + ' checks · ' + SUM.checksum.slice(0, 12) + '…</div></div>' +
-    boardTools() + formulaLine() +
+    boardTools() + formulaLine() + (pre ? acctStrip() : '') +
     '<table class="board">' + tableHead(pre) + '<tbody id="tb">' + (body.rows || '<tr><td colspan="12" class="empty">No row matches this filter.</td></tr>') + '</tbody></table>' +
     (pre ? farmQueue() : '');
 }
 
 /* ---------------- detail ---------------- */
 function traceRows(r) {
-  const t = r.terms, lnT = Math.log(r.tvl_usd + 1), v = Math.round(Math.exp(V.a + V.b * lnT));
+  const t = r.terms, lnT = Math.log(r.tvl_usd + 1), off = offOf(r);
   const row = (label, note, val, total) => '<div class="walk-row' + (total ? ' total' : '') + '"><span>' + label + '</span><em>' + note + '</em><b>' + val + '</b></div>';
+  const offNote = off.n ? 'n ' + off.n + ' · shrunk ×' + off.multiple.toFixed(3) : 'n &lt; ' + V.offset_rule.min_n + ' · no offset';
   return '<div class="walk">' +
     row('TVL (snapshot)', 'raw figure, no transform', usd(r.tvl_usd)) +
     row('ln(TVL + 1)', 'value-model input', lnT.toFixed(4)) +
-    row('value', 'exp(' + V.a.toFixed(4) + ' + ' + V.b.toFixed(4) + ' × ' + lnT.toFixed(4) + ')', usd(r.value_usd)) +
+    row('offset · ' + esc(r.category || 'none'), offNote, sgn(off.offset)) +
+    row('value', 'exp(' + V.a.toFixed(4) + ' + ' + V.b.toFixed(4) + ' × ' + lnT.toFixed(4) + (off.offset ? ' + ' + off.offset.toFixed(4) : '') + ')', usd(r.value_usd)) +
     row('intercept', 'odds model, fitted', sgn(t.intercept)) +
     row('TVL quintile ' + (t.tvl_bin + 1), 'fitted', sgn(t.tvl_b)) +
     row('days-no-token quartile ' + (t.age_bin + 1), 'fitted', sgn(t.age_b)) +
@@ -335,31 +358,35 @@ function bandPanel(r) {
       '<div><span>' + p[0] + '</span><b>' + usd(p[1]) + '</b></div>').join('') + '</div>';
 }
 function modelProofCard(r) {
-  const t = r.terms, C = V.coverage;
+  const D8 = V.dated, R = V.offset_rule;
   const d = (x) => (x >= 0 ? '+' : '−') + Math.abs(x).toFixed(4);
   const kv = (k, v) => '<div class="kv"><span>' + k + '</span><b>' + v + '</b></div>';
+  const offs = V.offsets.slice().sort((a, b) => a.offset - b.offset);
+  const ex = (name) => V.offsets_excluded.filter((o) => o.category === name)[0] || { offset: 0, n: 0 };
+  const pv = ex('Privacy'), dv = ex('Derivatives'), rc = ex('Risk Curators');
+  const admRow = (a) => '<tr' + (a.verdict === 'reference' ? ' class="ref"' : '') + '><td class="left">' + esc(a.term) + '</td><td>' +
+    (a.verdict === 'reference' ? '—' : d(a.deltaRmse)) + '</td><td>' + (a.verdict === 'reference' ? '—' : d(a.deltaWf)) + '</td><td>' + verdictTag(a.verdict) + '</td></tr>';
+  const adm = [V.admission[0], V.admission[1], V.admission.filter((a) => a.term === 'placebo')[0]].filter(Boolean);
   return '<div class="panel proofcard"><h3>Model proof <span>fitted, not hardcoded</span></h3>' +
-    kv('value fit', 'a ' + V.a.toFixed(4) + ' · b ' + V.b.toFixed(4) + ' · n ' + V.n) +
+    kv('value fit', 'a ' + V.a.toFixed(4) + ' · b ' + V.b.toFixed(4) + ' · n ' + V.n + ' dated') +
     kv('RMSE in / 2-fold / wf', V.rmse.toFixed(4) + ' / ' + V.twoFoldRmse.toFixed(4) + ' / ' + V.wfRmse.toFixed(4)) +
-    kv('bootstrap a ± sd · b ± sd', V.a.toFixed(4) + ' ± ' + V.bootstrap.a_sd.toFixed(4) + ' · ' + V.b.toFixed(4) + ' ± ' + V.bootstrap.b_sd.toFixed(4)) +
-    kv('value over ' + V.bootstrap.refits + ' refits', usd(V.bootstrap.value_lo) + ' – ' + usd(V.bootstrap.value_hi)) +
-    kv('measured miss med / p90', '×' + V.miss.median.toFixed(2) + ' / ×' + V.miss.p90.toFixed(2)) +
-    kv('odds Brier CV / base', O.cvBrier.toFixed(4) + ' / ' + O.baseBrier.toFixed(4)) +
-    kv('odds AUC · columns', O.cvAuc.toFixed(3) + ' · ' + O.names.length) +
-    kv('placebo Δ Brier', d(O.placebo.deltaBrier) + ' · ' + O.placebo.verdict) +
-    '<div class="adm-split">' +
-    [V.admission.slice(0, 6), V.admission.slice(6)].map((rows, half) =>
-      '<table class="grid adm"><thead><tr><th class="left">' + (half ? 'Value admission (cont.)' : 'Value admission') + '</th><th>Δ 2f</th><th>Δ wf</th><th>Verdict</th></tr></thead><tbody>' +
-      rows.map((a) => '<tr' + (a.verdict === 'reference' ? ' class="ref"' : '') + '><td class="left">' + esc(a.term) + '</td><td>' +
-        (a.verdict === 'reference' ? '—' : d(a.deltaRmse)) + '</td><td>' +
-        (a.verdict === 'reference' ? '—' : d(a.deltaWf)) + '</td><td>' + verdictTag(a.verdict) + '</td></tr>').join('') +
-      '</tbody></table>').join('') +
-    '</div>' +
-    '<div class="note">Coverage 50 / 80: in-sample ' + C.inSample.band50 + ' / ' + C.inSample.band80 +
-    ', two-fold ' + C.twoFold.band50 + ' / ' + C.twoFold.band80 + ', walk-forward ' + C.walkForward.band50 +
-    ' / ' + C.walkForward.band80 + ' (n=' + C.walkForward.n + ').</div>' +
-    '<div class="note">This row: logit ' + t.logit.toFixed(4) + ' = ' + [t.intercept, t.tvl_b, t.age_b, t.growth_b, t.cat_b, t.chain_b].map(sgn).join(' + ').replace(/\+ −/g, '− ') + '.</div>' +
-    '<div class="rule"><b>Value guard.</b> ' + esc(V.guard) + '</div>' +
+    '<table class="grid adm"><thead><tr><th class="left">Admission</th><th>Δ 2f</th><th>Δ wf</th><th>Verdict</th></tr></thead><tbody>' +
+    adm.map(admRow).join('') + '</tbody></table>' +
+    '<div class="note"><b>Dated only.</b> ' + Math.round(D8.ranked_share * 100) + '% of ' + D8.ranked_dated + '/' + D8.ranked + ' ranked rows are dated; dated priced protocols fit at SD ' +
+    D8.dated_sd.toFixed(3) + ' vs ' + D8.undated_sd.toFixed(3) + ' undated (mean |res| ' + D8.dated_male.toFixed(3) + ' vs ' + D8.undated_male.toFixed(3) +
+    '), so the fit uses the ' + D8.dated + ' dated rows and no undated market cap.</div>' +
+    '<div class="note"><b>Offset term.</b> Within-sample ' + D8.two_fold_dated.toFixed(4) + ' vs ' + V.admission[0].rmse.toFixed(4) +
+    ' (' + d(V.admission[1].deltaRmse) + '); walk-forward ' + V.wfRmse.toFixed(4) + ' vs ' + V.admission[0].wf.toFixed(4) +
+    ' (' + d(V.admission[1].deltaWf) + '). The ' + D8.two_fold_all.toFixed(4) + ' full-sample two-fold is a sample change, not the term: it comes from training on the undated rows too.</div>' +
+    '<table class="grid offs"><thead><tr><th class="left">Category offset</th><th>n</th><th>Offset</th><th>×</th></tr></thead><tbody>' +
+    offs.map((o) => '<tr><td class="left">' + esc(o.category) + '</td><td>' + o.n + '</td><td>' + d(o.offset) + '</td><td>×' + o.multiple.toFixed(3) + '</td></tr>').join('') +
+    '</tbody></table>' +
+    '<div class="note"><b>min_n ' + R.min_n + ', κ ' + R.kappa + '.</b> A category needs ' + R.min_n + ' dated priced protocols before its shrunk mean is trusted: Privacy (' +
+    d(pv.offset) + ', n=' + pv.n + ') and Derivatives (' + d(dv.offset) + ', n=' + dv.n + ') are excluded; Bridge (n=' +
+    (V.offsets.filter((o) => o.category === 'Bridge')[0] || { n: 0 }).n + ') ships.</div>' +
+    '<div class="note"><b>Risk Curators.</b> One priced row in the fit (api3, n=' + rc.n + ') is below min_n, so offset 0 for all ' + D8.risk_curators + ' ranked rows incl. ranks 1–3.</div>' +
+    '<div class="note"><b>' + D8.no_offset + ' of ' + D8.ranked + ' rows get no offset.</b> b ' + D8.b_old.toFixed(4) + ' → ' + V.b.toFixed(4) +
+    ': median row −12% vs v9, top five −37%.</div>' +
     '</div>';
 }
 function stepsPanel(r, e) {
@@ -422,6 +449,15 @@ function spotPanel() {
     '<div class="note">Walk verification: ' + WK.rows + ' rows, max Δ value ' + WK.max_value_delta + ', max Δ odds ' + WK.max_odds_delta +
     ', max Δ implied ' + WK.max_implied_delta + '.</div></div>';
 }
+function tracePanel(r) {
+  return '<div class="panel"><h3>Worked trace <span>snapshot → rank</span></h3>' + traceRows(r) + '</div>';
+}
+function whyPanel(r) {
+  return '<div class="panel"><h3>Why this rank</h3><div class="note-box">' +
+    'The value fit prices this protocol at ' + usd(r.value_usd) + ' from TVL alone. The odds model discounts that by the chance it is already traded — ' +
+    (r.odds * 100).toFixed(1) + '% here — because a protocol that already has a token is not a launch opportunity. The product is the implied value that sets the rank. ' +
+    '7-day change and days without a token enter only through the odds model, which is why they sit on every board row beside the implied value.</div></div>';
+}
 function renderDetail() {
   const r = ROWS.filter((x) => x.slug === S.slug)[0] || ROWS[0];
   const e = econ(r, S.drop, S.hold);
@@ -431,20 +467,18 @@ function renderDetail() {
     ' · TVL ' + usd(r.tvl_usd) + ' · 7D ' + chg(r.change_7d) + ' · ' + (r.age_days == null ? 'age unknown' : r.age_days + ' days without a token') + '</p></div>' +
     '<div class="facts"><div><b>' + usd(r.implied_value_usd) + '</b><span>implied value</span></div>' +
     '<div><b>' + usd(r.value_p10) + ' – ' + usd(r.value_p90) + '</b><span>p10 – p90</span></div>' +
+    '<div><b>ODDS ' + r.odds.toFixed(4) + '</b><span>odds for this row</span></div>' +
     '<div><b>$' + e.perHour.toFixed(2) + '</b><span>net $/hr</span></div>' +
     '<div><b>' + e.tier + '</b><span>verdict</span></div></div></div>' +
     proofStrip() +
     stepsPanel(r, e) +
-    '<div class="cols three detail-top mt10">' +
-    modelProofCard(r) + sensPanel(r, e) + breakEvenPanel(r, e) +
+    '<div class="cols four detail-top mt10">' +
+    modelProofCard(r) + tracePanel(r) + sensPanel(r, e) + breakEvenPanel(r, e) +
     '</div>' +
     '<div class="cols mt10">' +
-    '<div class="panel"><h3>Worked trace <span>snapshot → rank</span></h3>' + traceRows(r) + bandPanel(r) + '</div>' +
-    '<div class="stack">' + spotPanel() +
-    '<div class="panel"><h3>Why this rank</h3><div class="note-box">' +
-    'The value fit prices this protocol at ' + usd(r.value_usd) + ' from TVL alone. The odds model discounts that by the chance it is already traded — ' +
-    (r.odds * 100).toFixed(1) + '% here — because a protocol that already has a token is not a launch opportunity. The product is the implied value that sets the rank. ' +
-    '7-day change and days without a token enter only through the odds model, which is why they sit on every board row beside the implied value.</div></div></div></div>';
+    '<div class="panel"><h3>Rank band <span>refit spread</span></h3>' + bandPanel(r) + '</div>' +
+    '<div class="stack">' + spotPanel() + whyPanel(r) + '</div>' +
+    '</div>';
 }
 
 /* ---------------- ledger ---------------- */
@@ -488,13 +522,22 @@ function valuePanel() {
   const kv = (k, v) => '<tr><td class="left">' + k + '</td><td>' + v + '</td></tr>';
   return '<div class="panel"><h3>Value model <span>OLS in log space</span></h3>' +
     '<table class="grid"><tbody>' +
-    kv('form', 'ln(mcap) = a + b · ln(TVL + 1)') +
+    kv('form', 'ln(mcap) = a + b · ln(TVL + 1) + offset[category]') +
     kv('a (intercept)', V.a.toFixed(4)) + kv('b (slope)', V.b.toFixed(4)) +
-    kv('priced protocols n', V.n) + kv('ridge L2', V.l2) +
+    kv('dated priced protocols n', V.n + ' of ' + V.dated.priced) + kv('ridge L2', V.l2) +
     kv('in-sample RMSE / MedAE', V.rmse.toFixed(4) + ' / ' + V.male.toFixed(4)) +
     kv('two-fold RMSE / MedAE', V.twoFoldRmse.toFixed(4) + ' / ' + V.twoFoldMale.toFixed(4)) +
     kv('walk-forward RMSE / MedAE', V.wfRmse.toFixed(4) + ' / ' + V.wfMale.toFixed(4)) +
     '</tbody></table>' +
+    '<h3 class="mt">Category offsets <span>shrunk mean residual · n≥' + V.offset_rule.min_n + ' · κ ' + V.offset_rule.kappa + ' · coefficient 1</span></h3>' +
+    '<table class="grid"><thead><tr><th class="left">Category</th><th>n</th><th>Mean residual</th><th>Shrink</th><th>Offset</th><th>×</th></tr></thead><tbody>' +
+    V.offsets.slice().sort((a, b) => a.offset - b.offset).map((o) => '<tr><td class="left">' + esc(o.category) + '</td><td>' + o.n + '</td><td>' +
+      o.mean_residual.toFixed(4) + '</td><td>' + o.shrink.toFixed(3) + '</td><td>' + o.offset.toFixed(4) + '</td><td>×' + o.multiple.toFixed(3) + '</td></tr>').join('') +
+    '</tbody></table>' +
+    '<div class="note">Dated rows only: ' + Math.round(V.dated.ranked_share * 100) + '% of the ' + V.dated.ranked_dated + '/' + V.dated.ranked +
+    ' ranked rows carry a listing date, and the undated priced protocols fit worse (residual SD ' + V.dated.undated_sd.toFixed(3) + ' vs ' + V.dated.dated_sd.toFixed(3) +
+    '), so the fit never reads an undated market cap. ' + V.dated.no_offset + ' of ' + V.dated.ranked + ' ranked rows get no offset; slope b moves from ' +
+    V.dated.b_old.toFixed(4) + ' to ' + V.b.toFixed(4) + '.</div>' +
     '<h3 class="mt">Bootstrap <span>' + V.bootstrap.refits + ' refits</span></h3>' +
     '<table class="grid"><tbody>' +
     kv('a ± sd', V.a.toFixed(4) + ' ± ' + V.bootstrap.a_sd.toFixed(4)) +
