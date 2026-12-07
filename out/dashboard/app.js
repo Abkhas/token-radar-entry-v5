@@ -38,7 +38,9 @@ const chg = (v) => (v == null ? '—' : (v >= 0 ? '+' : '') + v.toFixed(1) + '%'
 const chgCls = (v) => (v == null ? '' : v > 0 ? 'pos' : v < 0 ? 'neg' : '');
 const pct = (v, d) => (v * 100).toFixed(d == null ? 2 : d) + '%';
 const sgn = (v) => (v >= 0 ? '+' : '−') + Math.abs(v).toFixed(4);
-const tierTag = (t) => '<span class="tier ' + (t === 'Farm now' ? 't-now' : t === 'Marginal' ? 't-mid' : 't-skip') + '">' + t + '</span>';
+/* the chip wording is short so a verdict reads at a glance; the underlying strings never change */
+const tierLabel = (t) => (t === 'Farm now' ? 'FARM' : t === 'Skip' ? 'SKIP' : String(t).toUpperCase());
+const tierTag = (t) => '<span class="tier ' + (t === 'Farm now' ? 't-now' : t === 'Marginal' ? 't-mid' : 't-skip') + '" title="' + esc(t) + '">' + tierLabel(t) + '</span>';
 const verdictTag = (v) => '<span class="tier ' + (v === 'admitted' || v === 'reference' ? 't-now' : 't-skip') + '">' + v + '</span>';
 /* shrunk category offset for a row: 0 when its category is below the min_n rule */
 const NO_OFF = { n: 0, offset: 0, multiple: 1, shrink: 0 };
@@ -50,6 +52,7 @@ const clamp = (x) => Math.max(0, Math.min(100, x));
 const S = {
   view: 'board', slug: null, group: 'pre', q: '', cat: 'all', chain: 'all', tier: 'all',
   sort: 'rank', status: 'all', bucket: 'all', drop: F.drop_share * 100, hold: 30, minNet: -999,
+  expand: true,
 };
 
 function setKey(k, v) {
@@ -223,7 +226,7 @@ function rangeBar(r) {
     '<div class="dot" style="left:' + m.toFixed(1) + '%"></div></div>';
 }
 function preRow(r) {
-  return '<tr data-slug="' + esc(r.slug) + '" tabindex="0">' +
+  return '<tr' + (expanded(r) ? ' class="open"' : '') + ' data-slug="' + esc(r.slug) + '" tabindex="0">' +
     '<td class="rank">' + r.rank + '</td>' +
     '<td class="left"><span class="name">' + esc(r.name) + (WATCH.has(r.slug) ? ' <span class="tier t-mid">watch</span>' : '') +
     (isEarly(r) ? ' <span class="tier t-early" title="TVL under the $' + floorM + 'M floor — ranked in the EARLY tier, not cut">EARLY</span>' : '') +
@@ -238,6 +241,29 @@ function preRow(r) {
     '<td>' + tierTag(r.farm_tier) + '</td>' +
     '<td class="' + (r.net_per_hour >= F.hurdle_per_hour ? 'pos' : r.net_per_hour < 0 ? 'neg' : '') + '">$' + r.net_per_hour.toFixed(2) + '</td>' +
     '</tr>';
+}
+/* the first row is the worked example: it opens by default and prints its key numbers inline */
+const expanded = (r) => S.expand !== false && r.rank === 1;
+function expandRow(r) {
+  const e = econ(r, S.drop, S.hold);
+  /* same break-even the panel prints: gas, carry and the $25/hr hurdle over one ticket's 1% of TVL */
+  const per = r.implied_value_usd * (F.ticket_usd / Math.max(1, r.tvl_usd));
+  const be = per > 0 ? (e.fees + e.carry + F.hurdle_per_hour * e.hours) / per : 1;
+  const cell = (k, v, sub) => '<div class="xc"><span>' + k + '</span><b>' + v + '</b>' + (sub ? '<i>' + sub + '</i>' : '') + '</div>';
+  return '<tr class="xrow"><td colspan="11"><div class="xpanel">' +
+    '<div class="xlead"><span class="xtag">Rank 1 · open</span><span class="xname">' + esc(r.name) + '</span>' +
+    '<span class="xsub">' + esc(r.category || 'uncategorised') + ' · ' + esc(r.chains[0] || '—') + ' · ' + F.step_count + ' steps</span></div>' +
+    '<div class="xgrid">' +
+    cell('Value', usd(r.value_usd), usd(r.value_p25) + ' – ' + usd(r.value_p75)) +
+    cell('Implied', usd(r.implied_value_usd), 'value × odds') +
+    cell('Odds', r.odds.toFixed(4), 'p(already traded)') +
+    cell('Net $/hr', '$' + e.perHour.toFixed(2), e.hours.toFixed(2) + ' h hands-on') +
+    cell('Gas', '$' + e.fees.toFixed(2), e.tx.reduce((a, b) => a + b, 0) + ' tx over the plan') +
+    cell('Break-even', pct(be, 2), 'drop share for $' + F.hurdle_per_hour + '/hr') +
+    '<div class="xc tag"><span>Verdict</span>' + tierTag(e.tier) + '</div>' +
+    '</div>' +
+    '<button class="xbtn" id="xclose" type="button" title="collapse the worked example">collapse</button>' +
+    '</div></td></tr>';
 }
 function liveRow(r) {
   return '<tr data-slug="' + esc(r.slug) + '" tabindex="0">' +
@@ -272,7 +298,8 @@ function boardTools() {
         ['all', 'priced', 'unpriced'].map((s) => '<button data-st="' + s + '" class="' + (S.status === s ? 'on' : '') + '">' + s + '</button>').join('') +
         '</div></div>'
       : '<div class="fld"><span>Verdict</span><div class="seg">' +
-        ['all', 'Farm now', 'Marginal', 'Skip'].map((t) => '<button data-tier="' + t + '" class="' + (S.tier === t ? 'on' : '') + '">' + t + '</button>').join('') +
+        ['all', 'Farm now', 'Marginal', 'Skip'].map((t) => '<button data-tier="' + t + '" class="' + (S.tier === t ? 'on' : '') + '" title="' + esc(t) + '">' +
+          (t === 'all' ? 'all' : tierLabel(t)) + '</button>').join('') +
         '</div></div>' +
         '<div class="fld sl"><span>Drop share <b>' + S.drop + '%</b></span><input id="drop" type="range" min="5" max="30" step="2.5" value="' + S.drop + '"></div>' +
         '<div class="fld sl"><span>Hold <b>' + S.hold + 'd</b></span><input id="hold" type="range" min="30" max="90" step="15" value="' + S.hold + '"></div>') +
@@ -291,7 +318,7 @@ function liveHead() {
 function boardBody() {
   if (S.group === 'pre') {
     const rows = ROWS.filter(matchPre).sort(SORT_PRE[S.sort] || SORT_PRE.rank);
-    return { rows: rows.map(preRow).join(''), n: rows.length, total: ROWS.length };
+    return { rows: rows.map((r, i) => preRow(r) + (i === 0 && expanded(r) ? expandRow(r) : '')).join(''), n: rows.length, total: ROWS.length };
   }
   const rows = LIVE.filter(matchLive).sort(SORT_LIVE[S.sort] || SORT_LIVE.rank);
   return { rows: rows.map(liveRow).join(''), n: rows.length, total: LIVE.length };
@@ -340,21 +367,23 @@ function renderBoard() {
   const pre = S.group === 'pre';
   const sortLabel = (pre ? PRE_SORTS : LIVE_SORTS).filter((s) => s[0] === S.sort)[0];
   return cardsRow() +
-    '<div class="twocol mt">' + valueTerms() + oddsTerms() + '</div>' +
-    '<div class="mt">' + rangeStrip() + '</div>' +
+    (pre ? '<div class="mt10">' + ledgerStrip() + '</div>' : '') +
     boardTools() +
-    (pre ? ledgerStrip() : '') +
     '<table class="board">' + (pre ? tableHead() : liveHead()) +
     '<tbody id="tb">' + (body.rows || '<tr><td colspan="11" class="empty">No row matches this filter.</td></tr>') + '</tbody></table>' +
-    '<div class="mt"><div class="cols two">' + (pre ? farmQueue() + closestMarginals() : '') + '</div></div>' +
     '<div class="note">' + (pre
       ? 'Showing ' + body.n + ' of ' + body.total + ' ranked rows · sorted by ' + esc(sortLabel ? sortLabel[1] : S.sort) +
         ' · whisker p10–p90, box p25–p75, dot the point value on a log scale · ' + SUM.passed + '/' + SUM.checked + ' ledger checks · checksum ' + SUM.checksum.slice(0, 12) + '…'
-      : 'Already-traded protocols · ranks recomputed inside this group · ' + SUM.livePriced + ' priced / ' + SUM.liveUnpriced + ' unpriced') + '</div>';
+      : 'Already-traded protocols · ranks recomputed inside this group · ' + SUM.livePriced + ' priced / ' + SUM.liveUnpriced + ' unpriced') + '</div>' +
+    '<div class="mt">' + rangeStrip() + '</div>' +
+    '<div class="twocol mt">' + valueTerms() + oddsTerms() + '</div>' +
+    '<div class="mt"><div class="cols two">' + (pre ? farmQueue() + closestMarginals() : '') + '</div></div>';
 }
 
 /* ---------------- detail face ---------------- */
 function detailHead(r, e) {
+  const per = r.implied_value_usd * (F.ticket_usd / Math.max(1, r.tvl_usd));
+  const be = per > 0 ? (e.fees + e.carry + F.hurdle_per_hour * e.hours) / per : 1;
   return '<div class="detail-head"><a class="back" href="#view=board">← board</a>' +
     '<div class="rank-badge">#' + r.rank + '</div>' +
     '<div><h2>' + esc(r.name) + '</h2><p>' + esc(r.category || 'uncategorised') + ' · ' + esc(r.chains.join(', ')) +
@@ -364,7 +393,8 @@ function detailHead(r, e) {
     '<div><b>' + usd(r.implied_value_usd) + '</b><span>implied</span></div>' +
     '<div class="odds"><b>ODDS ' + r.odds.toFixed(4) + '</b><span>p(already traded)</span></div>' +
     '<div><b>$' + e.perHour.toFixed(2) + '</b><span>net $/hr</span></div>' +
-    '<div><b>' + e.tier + '</b><span>verdict</span></div></div></div>';
+    '<div><b>' + pct(be, 2) + '</b><span>break-even</span></div>' +
+    '<div><b>' + tierLabel(e.tier) + '</b><span>verdict</span></div></div></div>';
 }
 /* HOW THE FIGURE IS MADE — the six arithmetic steps that produce the value figure */
 function figurePanel(r) {
@@ -446,10 +476,31 @@ function curvePanel(r) {
 }
 function farmPanel(r, e) {
   const chain = r.chains[0] || 'its main chain';
-  return '<div class="panel"><h3>Farm plan <span>' + F.step_count + '/' + F.step_count + ' costed · gas on ' + esc(chain) +
-    ' · net $' + e.net.toFixed(2) + ' · $' + e.perHour.toFixed(2) + '/hr</span></h3>' +
-    '<div class="farm two">' + r.farm_steps.map((s, i) => '<div class="st"><span class="i">' + (i + 1) + '</span><span>' + esc(s) +
-      ' <em>$' + e.gas[i].toFixed(2) + ' · ' + e.tx[i] + ' tx</em></span></div>').join('') + '</div></div>';
+  /* each printed step carries its own cost, minutes and tx count; the columns restate them apart */
+  const steps = r.farm_steps.map((s, i) => {
+    const cut = s.indexOf(' Cost:');
+    const m = /Time:\s*(\d+)\s*minutes?(\s*weekly)?/i.exec(s);
+    return {
+      text: (cut > 0 ? s.slice(0, cut) : s).trim(),
+      mins: m ? +m[1] : null,
+      weekly: !!(m && m[2]),
+      cost: e.gas[i] || 0,
+      tx: e.tx[i] || 0,
+    };
+  });
+  const gas = steps.reduce((a, x) => a + x.cost, 0), tx = steps.reduce((a, x) => a + x.tx, 0);
+  return '<div class="panel"><h3>Farm plan <span>' + steps.length + '/' + F.step_count + ' costed · gas on ' + esc(chain) +
+    ' · net $' + e.net.toFixed(2) + ' · $' + e.perHour.toFixed(2) + '/hr · ' + e.hours.toFixed(2) + ' h hands-on</span></h3>' +
+    '<table class="farmsteps"><thead><tr><th></th><th>Step</th><th class="c">Gas</th><th class="c">Hands-on</th><th class="c">Tx</th></tr></thead><tbody>' +
+    steps.map((x, i) => '<tr><td class="n">' + (i + 1) + '</td><td class="s">' + esc(x.text) + '</td>' +
+      '<td class="c' + (x.cost ? '' : ' zero') + '">$' + x.cost.toFixed(2) + '</td>' +
+      '<td class="t">' + (x.mins == null ? '—' : x.mins + ' min' + (x.weekly ? '/wk' : '')) + '</td>' +
+      '<td class="x">' + x.tx + '</td></tr>').join('') +
+    '<tr class="tot"><td class="n"></td><td class="s">Total · ' + steps.length + ' steps</td>' +
+    '<td class="c">$' + gas.toFixed(2) + '</td><td class="t">' + e.hours.toFixed(2) + ' h</td><td class="x">' + tx + '</td></tr>' +
+    '</tbody></table>' +
+    '<div class="note">Gas is charged per step at the plan\'s own transaction count. The hands-on column is the minutes printed on that step, the weekly hold repeating each week; the total is the model\'s budget of ' +
+    (F.setup_minutes || 60) + ' minutes setup plus ' + F.weekly_minutes + ' minutes a week across the ' + S.hold + '-day hold.</div></div>';
 }
 function traceRows(r) {
   const t = r.terms, lnT = Math.log(r.tvl_usd + 1), off = offOf(r);
@@ -506,8 +557,8 @@ function breakEvenPanel(r, e) {
     row('gas + carry + $' + F.hurdle_per_hour + '/hr', now, tierTag('Farm now')) +
     row('gas + carry + $' + F.marginal_per_hour + '/hr', mid, tierTag('Marginal')) +
     '</tbody></table>' +
-    '<div class="rule">Below <b>' + pct(mid, 2) + '</b> the hours cost more than $' + F.marginal_per_hour + '/hr, so the row is <b>Skip</b>. ' +
-    'At the ' + S.drop + '% drop share on the board it returns <b>$' + e.perHour.toFixed(2) + '/hr</b>, so it is <b>' + e.tier + '</b>.</div></div>';
+    '<div class="rule">Below <b>' + pct(mid, 2) + '</b> the hours cost more than $' + F.marginal_per_hour + '/hr, so the row is <b>SKIP</b>. ' +
+    'At the ' + S.drop + '% drop share on the board it returns <b>$' + e.perHour.toFixed(2) + '/hr</b>, so it is <b>' + tierLabel(e.tier) + '</b>.</div></div>';
 }
 /* four lines: the arithmetic, the walk check, the out-of-sample scores, the offset gaps */
 function proof3(r) {
@@ -525,9 +576,10 @@ function renderDetail() {
   const e = econ(r, S.drop, S.hold);
   return detailHead(r, e) +
     '<div class="mt">' + proof3(r) + '</div>' +
+    '<div class="drow f">' + farmPanel(r, e) + '</div>' +
     '<div class="drow a">' + figurePanel(r) + peersPanel(r) + '</div>' +
     '<div class="drow b">' + tracePanel(r) + curvePanel(r) + '</div>' +
-    '<div class="drow c">' + farmPanel(r, e) + sensPanel(r, e) + breakEvenPanel(r, e) + '</div>';
+    '<div class="drow c">' + sensPanel(r, e) + breakEvenPanel(r, e) + '</div>';
 }
 
 /* ---------------- ledger ---------------- */
@@ -765,9 +817,14 @@ function wireRows(root) {
     tr.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } });
   });
 }
+function wireExpand(root) {
+  const b = root.querySelector('#xclose');
+  if (b) b.addEventListener('click', (ev) => { ev.stopPropagation(); S.expand = false; paint(); });
+}
 function wire() {
   const app = document.getElementById('app');
   wireRows(app);
+  wireExpand(app);
   app.querySelectorAll('[data-g]').forEach((b) => b.addEventListener('click', () => go({ group: b.getAttribute('data-g'), sort: 'rank', tier: 'all', status: 'all' })));
   app.querySelectorAll('[data-tier]').forEach((b) => b.addEventListener('click', () => go({ tier: b.getAttribute('data-tier') })));
   app.querySelectorAll('[data-st]').forEach((b) => b.addEventListener('click', () => go({ status: b.getAttribute('data-st') })));
@@ -776,7 +833,7 @@ function wire() {
   if (q) q.addEventListener('input', () => {
     S.q = q.value; quiet = true; history.replaceState(null, '', hash()); quiet = false;
     const tb = document.getElementById('tb');
-    if (tb) { tb.innerHTML = boardBody().rows || '<tr><td colspan="11" class="empty">No row matches this filter.</td></tr>'; wireRows(tb); }
+    if (tb) { tb.innerHTML = boardBody().rows || '<tr><td colspan="11" class="empty">No row matches this filter.</td></tr>'; wireRows(tb); wireExpand(tb); }
     else { paint(); const n = document.getElementById('q'); if (n) { n.focus(); n.setSelectionRange(n.value.length, n.value.length); } }
   });
   const cat = document.getElementById('cat'); if (cat) cat.addEventListener('change', () => go({ cat: cat.value }));
