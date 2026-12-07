@@ -143,8 +143,8 @@ function cardsRow() {
     card('Ranked pre-token', SUM.ranked, 'of ' + SUM.total + ' snapshot protocols') +
     card('Farm now', counts['Farm now'], counts.Marginal + ' marginal · ' + counts.Skip + ' skip') +
     card('Value RMSE', V.twoFoldRmse.toFixed(4), 'two-fold · walk-forward ' + V.wfRmse.toFixed(4)) +
-    card('Odds Brier', O.cvBrier.toFixed(4), 'base ' + O.baseBrier.toFixed(4) + ' · nested 5-fold') +
-    card('Odds AUC', O.cvAuc.toFixed(4), 'nested 5-fold · ' + O.names.length + ' columns') +
+    card('Launch odds Brier', O.cvBrier.toFixed(4), 'base ' + O.baseBrier.toFixed(4) + ' · nested 5-fold') +
+    card('Launch odds AUC', O.cvAuc.toFixed(4), 'nested 5-fold · ' + O.names.length + ' columns') +
     card('Range 80%', cov.band80.toFixed(1) + '%', 'measured · stated 80 · n ' + cov.n) +
     '</div>';
 }
@@ -167,7 +167,7 @@ function valueTerms() {
 function oddsTerms() {
   const row = (a) => '<tr' + (a.verdict === 'reference' ? ' class="ref"' : '') + '><td>' + esc(a.term) + '</td><td>' + a.k +
     '</td><td>' + (a.verdict === 'reference' ? '—' : sgn(a.deltaBrier)) + '</td><td>' + verdictTag(a.verdict) + '</td></tr>';
-  return '<div class="panel"><h3>Odds terms <span>p(token already live) = sigmoid(θ · x) · 5-fold Brier, one block at a time</span></h3>' +
+  return '<div class="panel"><h3>Launch odds terms <span>launch odds (×) = sigmoid(θ · x) · 5-fold Brier, one block at a time</span></h3>' +
     '<table class="terms"><thead><tr><th>Block</th><th>k</th><th>Δ Brier</th><th>Verdict</th></tr></thead><tbody>' +
     O.admission.map(row).join('') + '</tbody></table></div>';
 }
@@ -202,8 +202,8 @@ const SORT_LIVE = {
   odds: (a, b) => b.odds - a.odds,
   implied: (a, b) => b.implied_value_usd - a.implied_value_usd,
 };
-const PRE_SORTS = [['rank', 'board rank'], ['implied', 'implied value'], ['tvl', 'TVL'], ['change', '7-day growth'], ['age', 'days no token'], ['odds', 'odds'], ['net', 'net $/hr'], ['fees', 'gas fees'], ['name', 'name']];
-const LIVE_SORTS = [['rank', 'group rank'], ['implied', 'implied value'], ['tvl', 'TVL'], ['mcap', 'market cap'], ['change', '7-day growth'], ['odds', 'odds'], ['name', 'name']];
+const PRE_SORTS = [['rank', 'board rank'], ['implied', 'implied value'], ['tvl', 'TVL'], ['change', '7-day growth'], ['age', 'days no token'], ['odds', 'launch odds'], ['net', 'net $/hr'], ['fees', 'gas fees'], ['name', 'name']];
+const LIVE_SORTS = [['rank', 'group rank'], ['implied', 'implied value'], ['tvl', 'TVL'], ['mcap', 'market cap'], ['change', '7-day growth'], ['odds', 'launch odds'], ['name', 'name']];
 
 function matchPre(r) {
   if (S.cat !== 'all' && (r.category || '') !== S.cat) return false;
@@ -265,7 +265,7 @@ function expandRow(r) {
     '<div class="xgrid">' +
     cell('Value', usd(r.value_usd), usd(r.value_p25) + ' – ' + usd(r.value_p75)) +
     cell('Implied', usd(r.implied_value_usd), 'value × odds') +
-    cell('Odds', r.odds.toFixed(4), 'p(token already live)') +
+    cell('Launch odds (×)', r.odds.toFixed(4), 'multiplier on value') +
     cell('Net $/hr', '$' + e.perHour.toFixed(2), e.hours.toFixed(2) + ' h hands-on') +
     cell('Gas', '$' + e.fees.toFixed(2), e.tx.reduce((a, b) => a + b, 0) + ' tx over the plan') +
     cell('Break-even', pct(be, 2), 'drop share for $' + F.hurdle_per_hour + '/hr') +
@@ -318,7 +318,7 @@ function boardTools() {
 }
 function tableHead() {
   return '<thead><tr><th>#</th><th class="left">Protocol</th><th class="left">Category</th><th>TVL</th><th>7D</th>' +
-    '<th>Days</th><th>Odds</th><th>Implied</th><th class="left">Value · p10–p90</th><th>Tier</th><th>Net $/hr</th></tr></thead>';
+    '<th>Days</th><th>Launch odds (×)</th><th>Implied</th><th class="left">Value · p10–p90</th><th>Tier</th><th>Net $/hr</th></tr></thead>';
 }
 function liveHead() {
   return '<thead><tr><th>#</th><th class="left">Token</th><th>Status</th><th class="left">Category</th><th class="left">Chain</th>' +
@@ -421,6 +421,7 @@ function renderBoard() {
     (pre ? '<div class="mt10">' + ledgerStrip() + '</div>' + splitBar() : '') +
     boardTools() +
     (pre ? reconLine() : '') +
+    (pre && S.tier !== 'all' ? '<div class="mt"><div class="cols two">' + closestMarginals() + farmQueue() + '</div></div>' : '') +
     '<table class="board">' + (pre ? tableHead() : liveHead()) +
     '<tbody id="tb">' + (body.rows || '<tr><td colspan="11" class="empty">No row matches this filter.</td></tr>') + '</tbody></table>' +
     '<div class="note">' + (pre
@@ -429,7 +430,7 @@ function renderBoard() {
       : 'Already-traded protocols · ranks recomputed inside this group · ' + SUM.livePriced + ' priced / ' + SUM.liveUnpriced + ' unpriced') + '</div>' +
     '<div class="mt">' + rangeStrip() + '</div>' +
     '<div class="twocol mt">' + valueTerms() + oddsTerms() + '</div>' +
-    '<div class="mt"><div class="cols two">' + (pre ? farmQueue() + closestMarginals() : '') + '</div></div>';
+    '<div class="mt"><div class="cols two">' + (pre && S.tier === 'all' ? farmQueue() + closestMarginals() : '') + '</div></div>';
 }
 
 /* ---------------- detail face ---------------- */
@@ -442,7 +443,7 @@ function detailHead(r, e) {
     ' · 7D ' + chg(r.change_7d) + ' · ' + (r.age_days == null ? 'age unknown' : r.age_days + ' days without a token') + '</p></div>' +
     '<div class="facts"><div><b>' + usd(r.value_usd) + '</b><span>value</span></div>' +
     '<div><b>' + usd(r.implied_value_usd) + '</b><span>implied</span></div>' +
-    '<div class="odds"><b>ODDS ' + r.odds.toFixed(4) + '</b><span>p(token already live)</span></div>' +
+    '<div class="odds"><b>' + r.odds.toFixed(4) + '</b><span>launch odds (×)</span></div>' +
     '<div><b>$' + e.perHour.toFixed(2) + '</b><span>net $/hr</span></div>' +
     '<div><b>' + pct(be, 2) + '</b><span>break-even</span></div>' +
     '<div><b>' + tierLabel(e.tier) + '</b><span>verdict</span></div></div></div>';
@@ -473,7 +474,7 @@ function figValuePanel(r) {
     cells('9', '+ chain count', 'not applied — rejected on both folds', vNow, imp),
     cells('', 'placebo', 'not applied — rejected on both folds', vNow, imp),
   ].join('');
-  return '<div class="panel walkp"><h3>How the figure is made <span>snapshot TVL → value → implied · every printed term, in order</span></h3>' +
+  return '<div class="panel walkp"><h3>How the figure is made <span>snapshot TVL → value, term by term</span></h3>' +
     '<table class="steps calc"><thead><tr><th>Step</th><th>Term</th><th>Reading</th><th class="r">Running</th><th class="r">Implied</th></tr></thead><tbody>' +
     vrows + '</tbody></table>' +
     testedNote() + '</div>';
@@ -485,7 +486,8 @@ function figOddsPanel(r) {
   /* the five kept odds blocks, each applied to the running logit, then the two rejected ones */
   const blocks = [
     ['TVL quintile ' + (t.tvl_bin + 1), 'one-hot · 5 bins on ln(TVL + 1)', t.tvl_b],
-    ['age quartile ' + (t.age_bin + 1), 'one-hot · 4 bins, unknown age at 365d', t.age_b],
+    [r.age_days == null ? 'days-no-token: UNKNOWN' : 'age quartile ' + (t.age_bin + 1),
+      r.age_days == null ? 'no listing date — fitted at the unknown-age bin' : 'one-hot · 4 bins, unknown age at 365d', t.age_b],
     ['7-day growth ' + (r.change_7d == null ? 'unknown' : r.change_7d < 0 ? 'down' : 'up'), 'dummy · ' + chg(r.change_7d) + ' over 7 days', t.growth_b],
     ['category · ' + (r.category || 'none'), 'one-hot · 28 categories with 4+ rows', t.cat_b],
     ['chain membership', 'one-hot · ' + r.chains.join(', '), t.chain_b],
@@ -498,12 +500,12 @@ function figOddsPanel(r) {
     }),
     O.admission.filter((a) => a.verdict === 'rejected').slice().sort((a, b) => b.deltaBrier - a.deltaBrier).map((a) =>
       cells('', a.term, 'Δ Brier ' + sgn(a.deltaBrier) + ' — not applied', run.toFixed(4), oddsAt(run))),
-    [cells('', 'odds', 'sigmoid(' + run.toFixed(4) + ') — the header figure', run.toFixed(4) + ' log', r.odds.toFixed(4), 'tot')]
+    [cells('', 'launch odds (×)', 'sigmoid(' + run.toFixed(4) + ') — the header figure', run.toFixed(4) + ' log', r.odds.toFixed(4), 'tot')]
   ).join('');
-  return '<div class="panel walkp"><h3>Odds <span>p(token already live) = sigmoid(θ · x) · every block, in order</span></h3>' +
-    '<table class="steps calc"><thead><tr><th>Block</th><th>Term</th><th>Reading</th><th class="r">Running logit</th><th class="r">Odds</th></tr></thead><tbody>' +
+  return '<div class="panel walkp"><h3>Launch odds (×) <span>sigmoid(θ · x) · every block, in order</span></h3>' +
+    '<table class="steps calc od"><thead><tr><th>Block</th><th>Term</th><th>Reading</th><th class="r">Running logit</th><th class="r">Launch odds</th></tr></thead><tbody>' +
     orows + '</tbody></table>' +
-    '<div class="calc-eq"><span>value <b>' + usd(r.value_usd) + '</b></span><i>×</i><span>odds <b>' + r.odds.toFixed(4) +
+    '<div class="calc-eq"><span>value <b>' + usd(r.value_usd) + '</b></span><i>×</i><span>launch odds (×) <b>' + r.odds.toFixed(4) +
     '</b></span><i>=</i><span>implied <b>' + usd(r.implied_value_usd) + '</b></span><em>rank #' + r.rank + ' of ' + ROWS.length +
     ' · the three figures the header prints</em></div></div>';
 }
@@ -517,53 +519,70 @@ function testedNote() {
 }
 function peersPanel(r) {
   const lr = Math.log(r.tvl_usd + 1);
-  const peers = D.priced.filter((p) => p.slug !== r.slug && p.mcap_usd > 0)
-    .map((p) => ({ p, d: Math.abs(Math.log(p.tvl_usd + 1) - lr), same: (p.category || '') === (r.category || '') }))
-    .sort((a, b) => a.d - b.d).slice(0, 5);
-  return '<div class="panel"><h3>Nearest priced peers <span>closest TVL among the ' + D.priced.length + ' protocols that already trade</span></h3>' +
-    '<table class="steps"><thead><tr><th>Protocol</th><th class="r">TVL</th><th class="r">Market cap</th><th class="r">Model</th><th class="r">×</th></tr></thead><tbody>' +
-    peers.map(({ p, same }) => {
-      const mv = modelValue(p.tvl_usd, p.category);
-      return '<tr data-slug="' + esc(p.slug) + '"><td>' + esc(p.name) + (same ? ' <span class="tier t-mid">same cat</span>' : '') +
-        '</td><td class="r v">' + usd(p.tvl_usd) + '</td><td class="r v">' + usd(p.mcap_usd) + '</td><td class="r v">' + usd(mv) +
-        '</td><td class="r v">×' + (p.mcap_usd / mv).toFixed(2) + '</td></tr>';
-    }).join('') + '</tbody></table>' +
-    '<div class="note">× is the market cap that trades over this model\'s value for the same TVL; this row has no market cap.</div></div>';
+  /* the pool is the 20 priced protocols nearest this TVL; the table keeps the 3 tightest fits and the 2 worst,
+     so the panel shows both that the curve tracks comparables and where it does not */
+  const pool = D.priced.filter((p) => p.slug !== r.slug && p.mcap_usd > 0)
+    .map((p) => ({ p, d: Math.abs(Math.log(p.tvl_usd + 1) - lr) }))
+    .sort((a, b) => a.d - b.d).slice(0, 20)
+    .map((x) => {
+      const mv = modelValue(x.p.tvl_usd, x.p.category);
+      return { p: x.p, d: x.d, mv, err: x.p.mcap_usd / mv - 1 };
+    });
+  const byErr = pool.slice().sort((a, b) => Math.abs(a.err) - Math.abs(b.err));
+  const picks = byErr.slice(0, 3).concat(byErr.slice(-2)).sort((a, b) => a.d - b.d);
+  const errCls = (x) => (Math.abs(x) <= 0.15 ? 'pos' : Math.abs(x) >= 1 ? 'neg' : '');
+  return '<div class="panel"><h3>Nearest priced peers <span>5 of the ' + pool.length + ' closest · 3 tightest fits + 2 worst</span></h3>' +
+    '<table class="steps peers"><thead><tr><th>Protocol</th><th class="r">TVL</th><th class="r">7d</th><th class="r">actual cap</th>' +
+    '<th class="r">model cap</th><th class="r">error %</th></tr></thead><tbody>' +
+    picks.map(({ p, mv, err }) => '<tr data-slug="' + esc(p.slug) + '"><td>' + esc(p.name) +
+      '</td><td class="r v">' + usd(p.tvl_usd) + '</td><td class="r ' + chgCls(p.change_7d) + '">' + chg(p.change_7d) +
+      '</td><td class="r v">' + usd(p.mcap_usd) + '</td><td class="r v">' + usd(mv) +
+      '</td><td class="r v ' + errCls(err) + '">' + (err >= 0 ? '+' : '−') + Math.abs(err * 100).toFixed(1) + '%</td></tr>').join('') +
+    '</tbody></table>' +
+    '<div class="note">Nearest 20 priced rows → the 3 tightest fits plus the 2 worst. Model cap is the curve at that TVL; bridges trade at a canonical-bridge premium the size curve does not price.</div></div>';
 }
 /* size curve: ln market cap against ln TVL, the fit drawn through it */
 function curvePanel(r) {
-  const W = 560, H = 105, L = 40, R = 10, T = 8, B = 22;
-  const px = D.priced.filter((p) => p.mcap_usd > 0 && p.tvl_usd > 0);
+  /* drawn in the panel's own pixel units — 440 wide is the column's inner width, so the 9px labels stay 9px */
+  const W = 440, H = 104, L = 38, R = 8, T = 10, B = 22;
+  /* x is the cap the curve implies for a row's TVL, y is the cap that actually trades: one log span for
+     both axes, so a dot on the identity line is a protocol priced exactly at the curve */
+  const px = D.priced.filter((p) => p.mcap_usd > 0 && p.tvl_usd > 0)
+    .map((p) => ({ p, m: modelValue(p.tvl_usd, p.category), y: p.mcap_usd }))
+    .filter((d) => d.m > 0);
   const lx = (v) => Math.log(Math.max(1, v));
-  const xs = px.map((p) => lx(p.tvl_usd)).concat([lx(r.tvl_usd)]);
-  const ys = px.map((p) => lx(p.mcap_usd)).concat([lx(r.value_usd)]);
-  const x0 = Math.min.apply(null, xs) - 0.2, x1 = Math.max.apply(null, xs) + 0.2;
-  const y0 = Math.min.apply(null, ys) - 0.2, y1 = Math.max.apply(null, ys) + 0.2;
-  const X = (v) => L + (lx(v) - x0) / (x1 - x0) * (W - L - R);
-  const Y = (ly) => H - B - (ly - y0) / (y1 - y0) * (H - T - B);
-  const ticks = [1e6, 1e7, 1e8, 1e9, 1e10].filter((t) => lx(t) > x0 && lx(t) < x1);
-  const yticks = [1e6, 1e7, 1e8, 1e9, 1e10].filter((t) => lx(t) > y0 && lx(t) < y1);
-  const off = offOf(r).offset;
-  const line = (o, cls) => {
-    const ya = V.a + V.b * x0 + o, yb = V.a + V.b * x1 + o;
-    const cy = (v) => Math.max(T, Math.min(H - B, Y(v)));
-    return '<line x1="' + L + '" y1="' + cy(ya).toFixed(1) + '" x2="' + (W - R) + '" y2="' + cy(yb).toFixed(1) + '" stroke="' + cls + '" stroke-width="1.4"/>';
-  };
-  return '<div class="panel"><h3>Size curve <span>ln market cap against ln TVL · ' + px.length + ' priced protocols</span></h3>' +
+  const xs = px.map((d) => lx(d.m)).concat([lx(r.value_usd)]);
+  const ys = px.map((d) => lx(d.y)).concat([lx(r.value_usd)]);
+  const lo = Math.min.apply(null, xs.concat(ys)) - 0.25, hi = Math.max.apply(null, xs.concat(ys)) + 0.25;
+  const X = (v) => L + (lx(v) - lo) / (hi - lo) * (W - L - R);
+  const Y = (v) => H - B - (lx(v) - lo) / (hi - lo) * (H - T - B);
+  /* decade labels, shortened to fit the narrow panel: $100k · $1M · $10M and so on */
+  const lb = (v) => (v >= 1e9 ? '$' + v / 1e9 + 'B' : v >= 1e6 ? '$' + v / 1e6 + 'M' : v >= 1e3 ? '$' + v / 1e3 + 'k' : '$' + v);
+  const ticks = [1e5, 1e6, 1e7, 1e8, 1e9, 1e10].filter((t) => lx(t) > lo && lx(t) < hi);
+  const yticks = [1e5, 1e6, 1e7, 1e8, 1e9, 1e10].filter((t) => lx(t) > lo && lx(t) < hi);
+  const identity = '<line x1="' + L + '" y1="' + (H - B) + '" x2="' + (W - R) + '" y2="' + T + '" stroke="#8C3B1E" stroke-width="1.4"/>';
+  return '<div class="panel"><h3>Size curve <span>x = implied cap, y = cap that trades · ' + px.length + ' priced rows</span></h3>' +
     '<svg class="curve" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="market cap against TVL">' +
-    yticks.map((t) => '<line x1="' + L + '" y1="' + Y(lx(t)).toFixed(1) + '" x2="' + (W - R) + '" y2="' + Y(lx(t)).toFixed(1) + '" stroke="#E1D7C3" stroke-width=".8"/>' +
-      '<text x="' + (L - 4) + '" y="' + (Y(lx(t)) + 3).toFixed(1) + '" text-anchor="end" font-size="8" fill="#7A6E5C">' + usd(t) + '</text>').join('') +
+    yticks.map((t) => '<line x1="' + L + '" y1="' + Y(t).toFixed(1) + '" x2="' + (W - R) + '" y2="' + Y(t).toFixed(1) + '" stroke="#E1D7C3" stroke-width=".8"/>' +
+      '<text x="' + (L - 5) + '" y="' + (Y(t) + 3).toFixed(1) + '" text-anchor="end" font-size="9" fill="#7A6E5C">' + lb(t) + '</text>').join('') +
     ticks.map((t) => '<line x1="' + X(t).toFixed(1) + '" y1="' + T + '" x2="' + X(t).toFixed(1) + '" y2="' + (H - B) + '" stroke="#E1D7C3" stroke-width=".8"/>' +
-      '<text x="' + X(t).toFixed(1) + '" y="' + (H - B + 11) + '" text-anchor="middle" font-size="8" fill="#7A6E5C">' + usd(t) + '</text>').join('') +
+      '<text x="' + X(t).toFixed(1) + '" y="' + (H - B + 12) + '" text-anchor="middle" font-size="9" fill="#7A6E5C">' + lb(t) + '</text>').join('') +
     '<line x1="' + L + '" y1="' + (H - B) + '" x2="' + (W - R) + '" y2="' + (H - B) + '" stroke="#CDBFA4" stroke-width="1"/>' +
     '<line x1="' + L + '" y1="' + T + '" x2="' + L + '" y2="' + (H - B) + '" stroke="#CDBFA4" stroke-width="1"/>' +
-    px.map((p) => '<circle cx="' + X(p.tvl_usd).toFixed(1) + '" cy="' + Y(lx(p.mcap_usd)).toFixed(1) + '" r="1.8" fill="#B9A98C" opacity=".85"/>').join('') +
-    line(0, '#CDBFA4') + line(off, '#8C3B1E') +
-    '<line x1="' + X(r.tvl_usd).toFixed(1) + '" y1="' + Y(lx(r.value_usd)).toFixed(1) + '" x2="' + X(r.tvl_usd).toFixed(1) + '" y2="' + (H - B) + '" stroke="#8C3B1E" stroke-width=".9" stroke-dasharray="2 2"/>' +
-    '<circle cx="' + X(r.tvl_usd).toFixed(1) + '" cy="' + Y(lx(r.value_usd)).toFixed(1) + '" r="4.2" fill="none" stroke="#1B1A17" stroke-width="1.4"/>' +
-    '<text x="' + (X(r.tvl_usd) + 7).toFixed(1) + '" y="' + (Y(lx(r.value_usd)) - 5).toFixed(1) + '" font-size="8.5" fill="#1B1A17">' + esc(r.slug) + '</text>' +
+    px.map((d) => '<circle cx="' + X(d.m).toFixed(1) + '" cy="' + Y(d.y).toFixed(1) + '" r="2.1" fill="#B9A98C" opacity=".85"/>').join('') +
+    identity +
+    '<line x1="' + X(r.value_usd).toFixed(1) + '" y1="' + Y(r.value_usd).toFixed(1) + '" x2="' + X(r.value_usd).toFixed(1) + '" y2="' + (H - B) + '" stroke="#8C3B1E" stroke-width=".9" stroke-dasharray="2 2"/>' +
+    '<circle cx="' + X(r.value_usd).toFixed(1) + '" cy="' + Y(r.value_usd).toFixed(1) + '" r="4.4" fill="none" stroke="#1B1A17" stroke-width="1.3"/>' +
+    '<text x="' + (X(r.value_usd) + 8).toFixed(1) + '" y="' + (Y(r.value_usd) - 6).toFixed(1) + '" font-size="10" fill="#1B1A17">' + esc(r.slug) + '</text>' +
     '</svg>' +
-    '<div class="note">Grey line: offset 0. Oxblood line: this row\'s offset ' + sgn(off) + '. Ring: this row at ' + usd(r.tvl_usd) + ' TVL → ' + usd(r.value_usd) + '.</div></div>';
+    '<div class="note">Oxblood line: priced exactly at the curve. Ring: ' + esc(r.slug) + ' plots on the line at ' + usd(r.value_usd) + ' — the curve value, no cap yet. Dots above it trade at a premium to the curve; the far ones are bridges.</div></div>';
+}
+/* the odds model read off its own out-of-fold predictions: Brier, AUC and the row count behind them */
+function scoreStrip() {
+  const n = O.reliability.reduce((a, x) => a + x.n, 0);
+  return '<div class="scorestrip"><span>Brier <b>' + O.cvBrier.toFixed(4) + '</b></span><i>·</i><span>AUC <b>' + O.cvAuc.toFixed(4) + '</b></span>' +
+    '<i>·</i><span>n = <b>' + n.toLocaleString('en-US') + '</b> held-out rows</span>' +
+    '<em>out-of-fold, nested 5-fold · base Brier ' + O.baseBrier.toFixed(4) + ' · ' + O.names.length + ' columns</em></div>';
 }
 function farmPanel(r, e) {
   const chain = r.chains[0] || 'its main chain';
@@ -614,14 +633,14 @@ function traceRows(r) {
     row('value', 'exp(' + V.a.toFixed(4) + ' + ' + V.b.toFixed(4) + ' × ' + lnT.toFixed(4) + (off.offset ? ' + ' + off.offset.toFixed(4) : '') + ')', usd(r.value_usd), true),
     row('intercept', 'odds model, fitted', sgn(t.intercept)),
     row('TVL quintile ' + (t.tvl_bin + 1), 'fitted', sgn(t.tvl_b)),
-    row('days-no-token quartile ' + (t.age_bin + 1), 'fitted', sgn(t.age_b)),
+    r.age_days == null ? row('days-no-token: UNKNOWN', 'no listing date · fitted', sgn(t.age_b)) : row('days-no-token quartile ' + (t.age_bin + 1), 'fitted', sgn(t.age_b)),
   ];
   const b = [
     row('7-day growth sign', 'fitted', sgn(t.growth_b)),
     row('category · ' + esc(r.category || 'none'), 'fitted', sgn(t.cat_b)),
     row('chain membership', 'fitted', sgn(t.chain_b)),
     row('logit', 'sum of the six odds terms', t.logit.toFixed(4), true),
-    row('odds', 'sigmoid(' + t.logit.toFixed(4) + ')', r.odds.toFixed(4)),
+    row('launch odds (×)', 'sigmoid(' + t.logit.toFixed(4) + ')', r.odds.toFixed(4)),
     row('implied value', usd(r.value_usd) + ' × ' + r.odds.toFixed(4), usd(r.implied_value_usd), true),
     row('rank', 'of ' + ROWS.length + ' pre-token rows', '#' + r.rank),
   ];
@@ -691,13 +710,12 @@ function renderDetail() {
     /* three columns, one row: the walk keeps its full chain on the left and middle, and the farm
        economics — plan, carry bridge, sensitivity grid, exit rules — sits in the right column, above the fold */
     '<div class="drow w3">' +
-      '<div class="wcol">' + figValuePanel(r) + valueTerms() + '</div>' +
-      '<div class="wcol">' + figOddsPanel(r) + oddsTerms() + sensPanel(r, e) + '</div>' +
-      '<div class="wcol">' + farmPanel(r, e) + triggerPanel(r, e) + '</div>' +
+      '<div class="wcol">' + figValuePanel(r) + valueTerms() + peersPanel(r) + '</div>' +
+      '<div class="wcol">' + figOddsPanel(r) + oddsTerms() + sensPanel(r, e) + scoreStrip() + '</div>' +
+      '<div class="wcol">' + farmPanel(r, e) + triggerPanel(r, e) + curvePanel(r) + '</div>' +
     '</div>' +
     '<div class="drow c">' + breakEvenPanel(r, e) + '</div>' +
     '<div class="mt">' + proof3(r) + '</div>' +
-    '<div class="drow a">' + peersPanel(r) + curvePanel(r) + '</div>' +
     '<div class="drow f">' + tracePanel(r) + '</div>';
 }
 
@@ -832,7 +850,7 @@ function coveragePanel() {
 }
 function oddsPanel() {
   const kv = (k, v) => '<tr><td class="left">' + k + '</td><td>' + v + '</td></tr>';
-  return '<div class="panel"><h3>Odds model <span>logistic, binned snapshot features</span></h3>' +
+  return '<div class="panel"><h3>Launch odds model <span>logistic, binned snapshot features</span></h3>' +
     '<table class="grid"><tbody>' +
     kv('label', 'protocol already has a traded token') +
     kv('base rate', (O.baseRate * 100).toFixed(2) + '%') +
@@ -853,7 +871,7 @@ function oddsPanel() {
     '</tbody></table><div class="note">' + esc(O.note) + '</div></div>';
 }
 function oddsAdmissionPanel() {
-  return '<div class="panel"><h3>Odds admission <span>5-fold Brier + two-fold RMSE, in order</span></h3>' +
+  return '<div class="panel"><h3>Launch odds admission <span>5-fold Brier + two-fold RMSE, in order</span></h3>' +
     '<table class="grid"><thead><tr><th class="left">Term</th><th>k</th><th>Brier</th><th>Δ</th><th>RMSE</th><th>Δ</th><th>Verdict</th></tr></thead><tbody>' +
     O.admission.map((a) => '<tr' + (a.verdict === 'reference' ? ' class="ref"' : '') + '><td class="left">' + esc(a.term) + '</td><td>' + a.k + '</td><td>' + a.brier.toFixed(4) +
       '</td><td>' + (a.verdict === 'reference' ? '—' : (a.deltaBrier >= 0 ? '+' : '') + a.deltaBrier.toFixed(4)) + '</td><td>' + a.rmse.toFixed(4) +
