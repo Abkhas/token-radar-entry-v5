@@ -16,6 +16,11 @@ const FLOOR = D.floor_usd;
 const isEarly = (r) => r.tvl_usd < FLOOR;
 const EARLY_N = ROWS.filter(isEarly).length;
 const ABOVE_N = ROWS.length - EARLY_N;
+/* above the floor but outside the watchlist: ranked, priced, and nobody is watching it */
+const OFF_N = ROWS.filter((r) => !WATCH.has(r.slug) && !isEarly(r)).length;
+/* set-aside slugs that still hold a board row — the colour bar prints this overlap, it should be 0 */
+const ASIDE = new Set(LED.entries.filter((x) => x.bucket === 'set-aside').map((x) => x.slug));
+const ASIDE_ON_BOARD = ROWS.filter((r) => ASIDE.has(r.slug)).length;
 const WL_RANKED = ROWS.filter((r) => WATCH.has(r.slug)).length;
 const WL_EARLY = ROWS.filter((r) => WATCH.has(r.slug) && isEarly(r)).length;
 const floorM = (FLOOR / 1e6).toFixed(2);
@@ -121,6 +126,9 @@ function econ(r, drop, hold) {
   const tier = perHour >= F.hurdle_per_hour ? 'Farm now' : perHour >= F.marginal_per_hour ? 'Marginal' : 'Skip';
   return { weeks, tx, gas, fees, hours, unit, gross, carry, net, perHour, be, tier };
 }
+/* one ticket's 1% of this protocol's TVL, and the drop share that pays a rate per hands-on hour */
+const perDrop = (r) => r.implied_value_usd * (F.ticket_usd / Math.max(1, r.tvl_usd));
+const beAt = (r, e, rate) => (perDrop(r) > 0 ? (e.fees + e.carry + rate * e.hours) / perDrop(r) : 1);
 
 /* ---------------- board face ---------------- */
 function card(k, v, s, cls) {
@@ -228,7 +236,8 @@ function rangeBar(r) {
 function preRow(r) {
   return '<tr' + (expanded(r) ? ' class="open"' : '') + ' data-slug="' + esc(r.slug) + '" tabindex="0">' +
     '<td class="rank">' + r.rank + '</td>' +
-    '<td class="left"><span class="name">' + esc(r.name) + (WATCH.has(r.slug) ? ' <span class="tier t-mid">watch</span>' : '') +
+    '<td class="left"><span class="name">' + esc(r.name) + (WATCH.has(r.slug) ? ' <span class="tier t-mid">watch</span>' : isEarly(r) ? '' :
+      ' <span class="tier t-off" title="ranked above the $' + floorM + 'M floor but not on the ' + D.watchlist.length + '-name watchlist">OFF-LIST</span>') +
     (isEarly(r) ? ' <span class="tier t-early" title="TVL under the $' + floorM + 'M floor — ranked in the EARLY tier, not cut">EARLY</span>' : '') +
     '<small>' + esc(r.slug) + '</small></span></td>' +
     '<td class="left cat">' + esc(r.category || '—') + '</td>' +
@@ -342,33 +351,76 @@ function closestMarginals() {
       Math.abs(e.perHour - F.hurdle_per_hour).toFixed(2) + '</span>' + tierTag(e.tier) + '</div>').join('') + '</div>';
 }
 /* the set-aside ledger, named, in the same place v10 put it: above the board table */
+const REASON_SHORT = {
+  'Bridge or canonical bridge': 'Bridge',
+  'Liquid staking or restaking receipt': 'Liquid staking',
+  'Exchange-operated chain': 'Exchange chain',
+  'Versioned duplicate': 'Versioned dup',
+  'Wrapped or staked derivative': 'Wrapped/staked',
+};
 function ledgerStrip() {
-  const short = {
-    'Bridge or canonical bridge': 'Bridge',
-    'Liquid staking or restaking receipt': 'Liquid staking',
-    'Exchange-operated chain': 'Exchange chain',
-    'Versioned duplicate': 'Versioned dup',
-    'Wrapped or staked derivative': 'Wrapped/staked',
-  };
   return '<div class="lstrip"><span class="leq"><b>' + SUM.total + '</b> = <b>' + SUM.ranked + '</b> ranked + <b>' +
     SUM.live + '</b> live-token + <b>' + SUM.setAside + '</b> set aside</span>' +
     '<span class="sep">·</span>' +
     '<span class="lcov" title="every watchlist name is on the ranked board; protocols under the $' + floorM + 'M floor are ranked in the EARLY tier">watchlist <b>' +
     WL_RANKED + '/' + D.watchlist.length + '</b> ranked, ' + (WL_EARLY ? WL_EARLY + ' below the floor' : 'all above the $' + floorM + 'M floor') +
     ' · <b>' + EARLY_N + '</b> EARLY rows below it, ranked not cut</span>' +
+    '<span class="lchip off" title="ranked protocols above the $' + floorM + 'M floor that are not on the watchlist">OFF-LIST <b>' +
+    OFF_N + '</b> of <b>' + ABOVE_N + '</b> above floor</span>' +
     '<span class="sep">|</span>' +
     SUM.reasons.map((x) => '<span class="lchip" title="' + esc(x.reason) + ': ' + x.count + ' protocols">' +
-      esc(short[x.reason] || x.reason) + ' <b>' + x.count + '</b></span>').join('') +
+      esc(REASON_SHORT[x.reason] || x.reason) + ' <b>' + x.count + '</b></span>').join('') +
     '<span class="sep">|</span><span class="lsum"><b>' + SUM.passed + '/' + SUM.checked + '</b> checks · <code>' +
     SUM.checksum.slice(0, 16) + '…</code></span></div>';
+}
+/* the 758 as one stacked bar, with the recorded reasons for what never entered the ranking */
+function splitBar() {
+  const segs = [
+    { cls: 's-rank', n: SUM.ranked, label: 'ranked' },
+    { cls: 's-live', n: SUM.live, label: 'live-token' },
+    { cls: 's-aside', n: SUM.setAside, label: 'set aside' },
+  ];
+  return '<div class="split"><div class="cbar">' + segs.map((s) =>
+    '<div class="seg ' + s.cls + '" style="width:' + (s.n / SUM.total * 100).toFixed(2) + '%"><b>' + s.n + '</b><span>' + s.label + '</span></div>'
+  ).join('') + '</div>' +
+    '<div class="clegend">' + segs.map((s) => '<span><i class="' + s.cls + '"></i>' + s.label + ' <b>' + s.n + '</b></span>').join('') +
+    '<span class="cg">' + SUM.total + ' snapshot protocols, one bucket each · shares are of ' + SUM.total + '</span></div>' +
+    '<div class="neverline"><b>Never ranked · ' + SUM.setAside + '</b>' + SUM.reasons.map((x) =>
+      '<span title="' + esc(NEVER_WHY[x.reason] || '') + '">' + esc(REASON_SHORT[x.reason] || x.reason) + ' <b>' + x.count + '</b></span>').join('') +
+    '<em>' + ASIDE_ON_BOARD + ' of ' + SUM.setAside + ' hold a row on the ranked board — each is filed under one recorded reason in the ledger.</em></div></div>';
+}
+/* one line over the table: recomputed here from D, and a clause that fails is simply not printed */
+function reconLine() {
+  const n = ROWS.length, parts = [];
+  let exact = 0;
+  ROWS.forEach((r) => {
+    const v = Math.round(Math.exp(V.a + V.b * Math.log(r.tvl_usd + 1) + offOf(r).offset));
+    const o = r4(1 / (1 + Math.exp(-r.terms.logit)));
+    if (v === r.value_usd && o === r.odds && Math.round(v * o) === r.implied_value_usd) exact += 1;
+  });
+  if (exact === n) parts.push('<b>' + n + '/' + n + '</b> rows recomputed');
+  const byRank = ROWS.slice().sort((a, b) => a.rank - b.rank);
+  if (byRank.every((r, i) => r.rank === i + 1 && (i === 0 || r.implied_value_usd <= byRank[i - 1].implied_value_usd)))
+    parts.push('ranks <b>1–' + n + '</b> in order, implied value never rises');
+  const wl = ROWS.filter((r) => WATCH.has(r.slug)).length;
+  if (wl === D.watchlist.length && WATCH.size === D.watchlist.length) parts.push('watchlist <b>' + wl + '/' + D.watchlist.length + '</b>');
+  const ent = LED.entries, b = {};
+  ent.forEach((x) => { b[x.bucket] = (b[x.bucket] || 0) + 1; });
+  if (new Set(ent.map((x) => x.slug)).size === ent.length && b.ranked === SUM.ranked && b.live === SUM.live && b['set-aside'] === SUM.setAside)
+    parts.push('ledger <b>' + ent.length + '/' + SUM.total + '</b>');
+  if (V.placebo.verdict === 'rejected' && O.placebo.verdict === 'rejected') parts.push('both placebos rejected');
+  return '<div class="vline"><span class="vl-t">Reconciled here</span>' + parts.map((p) =>
+    '<span class="sep">·</span><span>' + p + '</span>').join('') +
+    '<span class="vl-tail">' + SUM.passed + '/' + SUM.checked + ' ledger checks · <code>' + SUM.checksum.slice(0, 16) + '…</code></span></div>';
 }
 function renderBoard() {
   const body = boardBody();
   const pre = S.group === 'pre';
   const sortLabel = (pre ? PRE_SORTS : LIVE_SORTS).filter((s) => s[0] === S.sort)[0];
   return cardsRow() +
-    (pre ? '<div class="mt10">' + ledgerStrip() + '</div>' : '') +
+    (pre ? '<div class="mt10">' + ledgerStrip() + '</div>' + splitBar() : '') +
     boardTools() +
+    (pre ? reconLine() : '') +
     '<table class="board">' + (pre ? tableHead() : liveHead()) +
     '<tbody id="tb">' + (body.rows || '<tr><td colspan="11" class="empty">No row matches this filter.</td></tr>') + '</tbody></table>' +
     '<div class="note">' + (pre
@@ -382,8 +434,7 @@ function renderBoard() {
 
 /* ---------------- detail face ---------------- */
 function detailHead(r, e) {
-  const per = r.implied_value_usd * (F.ticket_usd / Math.max(1, r.tvl_usd));
-  const be = per > 0 ? (e.fees + e.carry + F.hurdle_per_hour * e.hours) / per : 1;
+  const be = beAt(r, e, F.hurdle_per_hour);
   return '<div class="detail-head"><a class="back" href="#view=board">← board</a>' +
     '<div class="rank-badge">#' + r.rank + '</div>' +
     '<div><h2>' + esc(r.name) + '</h2><p>' + esc(r.category || 'uncategorised') + ' · ' + esc(r.chains.join(', ')) +
@@ -490,7 +541,7 @@ function farmPanel(r, e) {
   });
   const gas = steps.reduce((a, x) => a + x.cost, 0), tx = steps.reduce((a, x) => a + x.tx, 0);
   return '<div class="panel"><h3>Farm plan <span>' + steps.length + '/' + F.step_count + ' costed · gas on ' + esc(chain) +
-    ' · net $' + e.net.toFixed(2) + ' · $' + e.perHour.toFixed(2) + '/hr · ' + e.hours.toFixed(2) + ' h hands-on</span></h3>' +
+    ' · net $' + e.net.toFixed(2) + ' after carry · $' + e.perHour.toFixed(2) + '/hr · ' + e.hours.toFixed(2) + ' h hands-on</span></h3>' +
     '<table class="farmsteps"><thead><tr><th></th><th>Step</th><th class="c">Gas</th><th class="c">Hands-on</th><th class="c">Tx</th></tr></thead><tbody>' +
     steps.map((x, i) => '<tr><td class="n">' + (i + 1) + '</td><td class="s">' + esc(x.text) + '</td>' +
       '<td class="c' + (x.cost ? '' : ' zero') + '">$' + x.cost.toFixed(2) + '</td>' +
@@ -499,8 +550,18 @@ function farmPanel(r, e) {
     '<tr class="tot"><td class="n"></td><td class="s">Total · ' + steps.length + ' steps</td>' +
     '<td class="c">$' + gas.toFixed(2) + '</td><td class="t">' + e.hours.toFixed(2) + ' h</td><td class="x">' + tx + '</td></tr>' +
     '</tbody></table>' +
+    '<div class="farmnet">' +
+    '<div><span>gross · ' + S.drop + '% drop, $' + F.ticket_usd.toLocaleString('en-US') + ' ticket</span><b>$' + e.gross.toFixed(2) + '</b></div>' +
+    '<div class="neg"><span>gas · ' + tx + ' tx over ' + steps.length + ' steps</span><b>−$' + e.fees.toFixed(2) + '</b></div>' +
+    '<div class="neg"><span>T-bill carry · ' + F.carry_pct + '% a year × ' + e.hours.toFixed(2) + ' h</span><b>−$' + e.carry.toFixed(2) + '</b></div>' +
+    '<div class="tot"><span>net after carry</span><b>$' + e.net.toFixed(2) + '</b></div>' +
+    '<div class="tot"><span>per hands-on hour · $' + F.hurdle_per_hour + ' hurdle</span><b>$' + e.perHour.toFixed(2) + '</b></div>' +
+    '</div>' +
     '<div class="note">Gas is charged per step at the plan\'s own transaction count. The hands-on column is the minutes printed on that step, the weekly hold repeating each week; the total is the model\'s budget of ' +
-    (F.setup_minutes || 60) + ' minutes setup plus ' + F.weekly_minutes + ' minutes a week across the ' + S.hold + '-day hold.</div></div>';
+    (F.setup_minutes || 60) + ' minutes setup plus ' + F.weekly_minutes + ' minutes a week across the ' + S.hold + '-day hold. ' +
+    'Carry is the model\'s T-bill charge — ' + F.carry_pct + '% a year on the $' + F.ticket_usd.toLocaleString('en-US') +
+    ' ticket across those hands-on hours, not across the ' + holdFor(r, S.hold) + '-day hold. The plan charges it once, against all ' +
+    e.hours.toFixed(2) + ' h, so there is no per-step carry column and the bridge above closes: gross − gas − carry = net.</div></div>';
 }
 function traceRows(r) {
   const t = r.terms, lnT = Math.log(r.tvl_usd + 1), off = offOf(r);
@@ -530,35 +591,47 @@ function tracePanel(r) {
   return '<div class="panel"><h3>Worked trace <span>snapshot → rank, every printed term</span></h3>' + traceRows(r) + '</div>';
 }
 function sensPanel(r, e) {
-  const drops = [5, 10, 15, 20, 30], deps = [2500, 5000, 10000, 20000];
-  const net = (d, dep) => r2(r.implied_value_usd * (d / 100) * (dep / Math.max(1, r.tvl_usd)) - e.fees - e.carry);
-  return '<div class="panel"><h3>Sensitivity <span>net $ after gas and carry, by drop share and ticket</span></h3>' +
+  const deps = [2500, 5000, 10000, 20000];
+  const be = beAt(r, e, F.hurdle_per_hour), bePct = r2(be * 100);
+  const drops = [5, 10, 20, 30, 40, 60].concat(r6(be * 100)).sort((a, b) => a - b).filter((d, i, a) => a.indexOf(d) === i);
+  const net = (d, dep) => r2(r.implied_value_usd * (d / 100) * (dep / Math.max(1, r.tvl_usd)) - e.fees - e.carry - F.hurdle_per_hour * e.hours);
+  const zero = (d) => Math.abs(d - bePct) < 0.005;
+  return '<div class="panel"><h3>Sensitivity <span>net $ after gas, T-bill carry and the $' + F.hurdle_per_hour + '/hr hurdle</span></h3>' +
     '<table class="grid sens"><thead><tr><th class="left">Drop share</th>' + deps.map((d) => '<th>$' + (d / 1000) + 'k</th>').join('') + '</tr></thead><tbody>' +
-    drops.map((d) => '<tr><td class="left">' + d + '%</td>' + deps.map((dep) => {
-      const v = net(d, dep);
-      return '<td class="' + (v > 0 ? 'keep' : '') + '">$' + v.toFixed(2) + '</td>';
+    drops.map((d) => '<tr' + (zero(d) ? ' class="zero"' : '') + '><td class="left">' + d.toFixed(d === bePct ? 2 : 0) + '%' + (zero(d) ? ' ← zero' : '') + '</td>' + deps.map((dep) => {
+      const v = net(d, dep), s = Math.abs(v) < 0.005 ? 0 : v;
+      return '<td class="' + (s > 0 ? 'keep' : s < 0 ? 'neg' : 'zero') + '">' + (s < 0 ? '−' : '') + '$' + Math.abs(s).toFixed(2) + '</td>';
     }).join('') + '</tr>').join('') + '</tbody></table>' +
-    '<div class="cost"><span>Break-even at $5k <b>' + pct(e.be, 2) + '</b></span><span>at $10k <b>' + pct(e.be / 2, 2) + '</b></span>' +
-    '<span>Gas <b>$' + e.fees.toFixed(2) + '</b></span><span>Carry <b>$' + e.carry.toFixed(2) + '</b></span></div>' +
-    '<div class="rule"><b>Exit trigger.</b> Day ' + holdFor(r, S.hold) + ' or ' + pct(e.be * 2, 2) + ' realised drop share (2× break-even), whichever comes first. ' +
-    '<b>KILL.</b> Within 24 hours if TVL falls ' + F.kill_tvl_drop_pct + '% below entry or the position is down ' + F.kill_drawdown_pct + '%, then revoke every approval.</div></div>';
+    '<div class="cost"><span>Break-even at $5k <b>' + pct(be, 2) + '</b></span><span>at $10k <b>' + pct(be / 2, 2) + '</b></span>' +
+    '<span>Gas <b>$' + e.fees.toFixed(2) + '</b></span><span>Carry <b>$' + e.carry.toFixed(2) + '</b></span><span>A hurdle <b>$' + (F.hurdle_per_hour * e.hours).toFixed(2) + '</b></span>' +
+    '<span>$2.5k needs <b>' + pct(2 * r2(be * 100) / 100, 2) + '</b></span></div></div>';
+}
+function triggerPanel(r, e) {
+  const be = beAt(r, e, F.hurdle_per_hour);
+  const mid = beAt(r, e, F.marginal_per_hour);
+  const tvlExit = r.tvl_usd * (1 - be), tvlKill = r.tvl_usd * (1 - F.kill_tvl_drop_pct / 100);
+  return '<div class="panel"><h3>Exit <span>numeric, no discretion</span></h3>' +
+    '<div class="rule"><b>Exit trigger.</b> Day ' + holdFor(r, S.hold) + ', or when TVL falls to <b>' + usd(tvlExit) + '</b> — entry ' + usd(r.tvl_usd) +
+    ' × (1 − ' + pct(be, 2) + '), the drop share that just pays $' + F.hurdle_per_hour + '/hr on a $' + (F.ticket_usd / 1000) + 'k ticket.</div>' +
+    '<div class="rule"><b>KILL.</b> Inside 24 hours if TVL <b>' + usd(tvlKill) + '</b> (−' + F.kill_tvl_drop_pct + '% from entry) or the position is down ' +
+    F.kill_drawdown_pct + '% (<b>$' + (F.ticket_usd * F.kill_drawdown_pct / 100).toLocaleString('en-US') + '</b> of $' +
+    F.ticket_usd.toLocaleString('en-US') + '), then revoke every approval.</div>' +
+    '<div class="rule">Below <b>' + pct(mid, 2) + '</b> the hours cost more than $' + F.marginal_per_hour + '/hr, so the row is <b>SKIP</b>. ' +
+    'At the ' + S.drop + '% drop share on the board it returns <b>$' + e.perHour.toFixed(2) + '/hr</b>, so it is <b>' + tierLabel(e.tier) + '</b>.</div></div>';
 }
 function breakEvenPanel(r, e) {
   const per = r.implied_value_usd * (F.ticket_usd / Math.max(1, r.tvl_usd));
   const be = (extra) => (per > 0 ? (e.fees + extra) / per : 1);
-  const gas = be(0), all = be(e.carry), now = be(e.carry + F.hurdle_per_hour * e.hours), mid = be(e.carry + F.marginal_per_hour * e.hours);
+  const gas = be(0), all = be(e.carry), now = be(e.carry + F.hurdle_per_hour * e.hours);
   const row = (k, v, tag) => '<tr><td class="left">' + k + '</td><td>' + pct(v, 2) + '</td><td>' + (tag || '') + '</td></tr>';
   return '<div class="panel"><h3>Break-even <span>the drop share that pays</span></h3>' +
     '<div class="be-hero"><b>' + pct(now, 2) + '</b><span>drop share for $' + F.hurdle_per_hour + '/hr</span></div>' +
     '<div class="note-box">1% of TVL dropped is worth <b>$' + per.toFixed(2) + '</b> gross on a $' + F.ticket_usd.toLocaleString('en-US') +
-    ' ticket. Gas <b>$' + e.fees.toFixed(2) + '</b>, T-bill carry <b>$' + e.carry.toFixed(2) + '</b> (' + F.carry_pct + '% over ' + e.hours.toFixed(2) + ' hours).</div>' +
+    ' ticket. Gas <b>$' + e.fees.toFixed(2) + '</b>, T-bill carry <b>$' + e.carry.toFixed(2) + '</b> (' + F.carry_pct + '% a year × ' + e.hours.toFixed(2) + ' h / 8760).</div>' +
     '<table class="grid mt"><thead><tr><th class="left">Cost recovered</th><th>Drop share</th><th>Verdict</th></tr></thead><tbody>' +
     row('gas only', gas) + row('gas + carry', all) +
     row('gas + carry + $' + F.hurdle_per_hour + '/hr', now, tierTag('Farm now')) +
-    row('gas + carry + $' + F.marginal_per_hour + '/hr', mid, tierTag('Marginal')) +
-    '</tbody></table>' +
-    '<div class="rule">Below <b>' + pct(mid, 2) + '</b> the hours cost more than $' + F.marginal_per_hour + '/hr, so the row is <b>SKIP</b>. ' +
-    'At the ' + S.drop + '% drop share on the board it returns <b>$' + e.perHour.toFixed(2) + '/hr</b>, so it is <b>' + tierLabel(e.tier) + '</b>.</div></div>';
+    '</tbody></table></div>';
 }
 /* four lines: the arithmetic, the walk check, the out-of-sample scores, the offset gaps */
 function proof3(r) {
@@ -575,11 +648,11 @@ function renderDetail() {
   const r = ROWS.filter((x) => x.slug === S.slug)[0] || ROWS[0];
   const e = econ(r, S.drop, S.hold);
   return detailHead(r, e) +
-    '<div class="mt">' + proof3(r) + '</div>' +
     '<div class="drow f">' + farmPanel(r, e) + '</div>' +
+    '<div class="drow c">' + sensPanel(r, e) + breakEvenPanel(r, e) + triggerPanel(r, e) + '</div>' +
+    '<div class="mt">' + proof3(r) + '</div>' +
     '<div class="drow a">' + figurePanel(r) + peersPanel(r) + '</div>' +
-    '<div class="drow b">' + tracePanel(r) + curvePanel(r) + '</div>' +
-    '<div class="drow c">' + sensPanel(r, e) + breakEvenPanel(r, e) + '</div>';
+    '<div class="drow b">' + tracePanel(r) + curvePanel(r) + '</div>';
 }
 
 /* ---------------- ledger ---------------- */

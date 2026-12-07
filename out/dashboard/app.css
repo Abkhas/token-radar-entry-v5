@@ -109,7 +109,7 @@ table.terms tr.ref td{color:var(--muted);font-style:italic}
 
 /* ---------- set-aside ledger strip (board) ---------- */
 .lstrip{
-  display:flex;align-items:center;gap:10px;flex-wrap:nowrap;overflow:hidden;
+  display:flex;align-items:center;gap:5px 10px;flex-wrap:wrap;overflow:visible;
   margin:0 0 10px;padding:7px 12px;border:1px solid var(--rule-2);background:var(--paper-2);
   font:400 12px/1.35 var(--sans);color:var(--ink-2);white-space:nowrap;
 }
@@ -268,7 +268,7 @@ table.farmsteps th{
 }
 table.farmsteps th.c{text-align:right}
 table.farmsteps th.c,table.farmsteps td.c{text-align:right}
-table.farmsteps td{padding:5px 10px 5px 0;border-bottom:1px dotted var(--rule);vertical-align:top}
+table.farmsteps td{padding:3.5px 10px 3.5px 0;border-bottom:1px dotted var(--rule);vertical-align:top}
 table.farmsteps td.n{width:26px;font:500 11.5px/1.6 var(--mono);color:var(--ox)}
 table.farmsteps td.s{color:var(--ink)}
 table.farmsteps td.c,table.farmsteps td.t,table.farmsteps td.x{white-space:nowrap;font:500 12.5px/1.6 var(--mono);font-variant-numeric:tabular-nums}
@@ -305,7 +305,7 @@ table.grid tr:last-child td{border-bottom:0}
 .drow{display:grid;gap:14px;align-items:start;margin-top:12px}
 .drow.a{grid-template-columns:.9fr 1.1fr}
 .drow.b{grid-template-columns:1fr 1fr}
-.drow.c{grid-template-columns:1.1fr 1fr}
+.drow.c{grid-template-columns:1.3fr .96fr .8fr}
 .drow.f{grid-template-columns:1fr}
 .trace2{display:grid;grid-template-columns:1fr 1fr;gap:0 20px}
 .fld.sl{width:118px}
@@ -365,3 +365,54 @@ table.grid tr.ref td{color:var(--muted);font-style:italic}
 .walk-row b{text-align:right;font:500 12px/1.35 var(--mono);font-variant-numeric:tabular-nums}
 .walk-row.total{border-top:1px solid var(--ink);border-bottom:0;padding-top:4px}
 .walk-row.total b{font-weight:600}
+
+/* ---------- v14: reconciliation strip, 758 bar, carry bridge, zero row ---------- */
+.lchip.off{border-color:#C4907A;color:var(--ox);font-weight:600;letter-spacing:.04em}
+.lchip.off b{color:var(--ox)}
+.t-off{color:var(--ink-2);background:transparent;border-color:var(--rule-2);border-style:dashed;letter-spacing:.06em}
+.vline{
+  display:flex;align-items:center;gap:7px;flex-wrap:nowrap;overflow:hidden;
+  margin:0 0 7px;padding:5px 12px;border:1px solid var(--rule-2);border-left:2px solid var(--green);
+  background:var(--paper-2);font:400 12px/1.35 var(--sans);color:var(--ink-2);white-space:nowrap;
+}
+.vline .vl-t{font:600 9.5px/1 var(--sans);letter-spacing:.12em;text-transform:uppercase;color:var(--green)}
+.vline b{font:600 11.5px/1 var(--mono);color:var(--ink);font-variant-numeric:tabular-nums}
+.vline .sep{color:var(--rule-2)}
+.vline .vl-tail{margin-left:auto;font-size:11px;color:var(--muted)}
+.vline code{font:400 11px/1 var(--mono);color:var(--muted)}
+
+.split{margin:10px 0 4px;padding:8px 12px;border:1px solid var(--rule-2);background:var(--paper)}
+.cbar{display:flex;height:25px;border:1px solid var(--rule-2);overflow:hidden}
+.seg{display:flex;align-items:center;gap:6px;padding:0 8px;min-width:0;overflow:hidden;white-space:nowrap}
+.seg b{font:600 12.5px/1 var(--mono);font-variant-numeric:tabular-nums}
+.seg span{font:400 10.5px/1 var(--sans);letter-spacing:.05em}
+.seg.s-rank{background:var(--ox);color:#F7F3EC}
+.seg.s-live{background:#B98B5E;color:#FFF9F0}
+.seg.s-aside{background:#DCD2C1;color:var(--ink)}
+.clegend{display:flex;align-items:center;gap:4px 16px;flex-wrap:wrap;margin-top:6px;
+  font:400 11px/1.35 var(--sans);color:var(--ink-2)}
+.clegend i{display:inline-block;width:9px;height:9px;margin-right:5px;border:1px solid rgba(27,26,23,.15)}
+.clegend i.s-rank{background:var(--ox)}
+.clegend i.s-live{background:#B98B5E}
+.clegend i.s-aside{background:#DCD2C1}
+.clegend b{font-family:var(--mono);color:var(--ink)}
+.clegend .cg{margin-left:auto;color:var(--muted);font-size:10.5px}
+.neverline{display:flex;align-items:baseline;gap:2px 14px;flex-wrap:wrap;margin-top:6px;padding-top:6px;
+  border-top:1px dotted var(--rule);font:400 11.5px/1.35 var(--sans);color:var(--ink-2)}
+.neverline>b{font:600 9.5px/1 var(--sans);letter-spacing:.1em;text-transform:uppercase;color:var(--ox)}
+.neverline span b{font-family:var(--mono);color:var(--ink)}
+.neverline em{font-style:normal;font-size:11px;color:var(--muted);margin-left:auto}
+
+.farmnet{display:grid;grid-template-columns:repeat(5,1fr);gap:0;margin-top:9px;border:1px solid var(--rule-2)}
+.farmnet>div{padding:5px 10px;border-left:1px solid var(--rule);min-width:0}
+.farmnet>div:first-child{border-left:0}
+.farmnet span{display:block;font:400 9.5px/1.25 var(--sans);letter-spacing:.05em;text-transform:uppercase;color:var(--muted);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.farmnet b{display:block;margin-top:2px;font:600 15px/1.1 var(--mono);font-variant-numeric:tabular-nums;color:var(--ink)}
+.farmnet .neg b{color:var(--ox)}
+.farmnet .tot{background:var(--paper-2)}
+table.sens td{padding-top:1.5px;padding-bottom:1.5px}
+table.sens td.neg{color:var(--ox)}
+table.sens td.zero{color:var(--muted)}
+table.sens tr.zero td{background:#F4EBDD;font-weight:600}
+table.sens tr.zero td:first-child{color:var(--ink)}
