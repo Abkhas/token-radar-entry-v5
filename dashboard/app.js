@@ -130,17 +130,20 @@ function cardsRow() {
     '</div>';
 }
 function valueTerms() {
-  const offs = V.offsets.slice().sort((a, b) => a.offset - b.offset);
-  const row = (t, v, note) => '<tr><td>' + t + '</td><td>' + v + '</td><td class="note">' + note + '</td></tr>';
-  return '<div class="panel"><h3>Value terms <span>ln(mcap) = a + b · ln(TVL + 1) + offset[category]</span></h3>' +
-    '<table class="terms"><thead><tr><th>Term</th><th>Value</th><th style="text-align:left">Note</th></tr></thead><tbody>' +
-    row('a', V.a.toFixed(4), 'intercept, log space') +
-    row('b', V.b.toFixed(4), 'slope on ln(TVL + 1)') +
-    row('n', V.n, 'dated priced protocols') +
-    row('κ', V.offset_rule.kappa, 'offset shrink, n / (n + κ)') +
-    row('min_n', V.offset_rule.min_n, 'offset admission floor') +
-    row('offset[cat]', sgn(offs[0].offset) + ' … ' + sgn(offs[offs.length - 1].offset), offs.length + ' categories · Bridge ' + sgn(offs.filter((o) => o.category === 'Bridge')[0].offset)) +
-    '</tbody></table></div>';
+  const tag = (v) => '<span class="tier ' + (v === 'rejected' ? 't-skip' : v === 'baseline' ? 't-mid' : 't-now') + '">' +
+    (v === 'baseline' ? 'baseline' : v.toUpperCase()) + '</span>';
+  const row = (t) => '<tr><td>' + esc(t.term) + '</td><td>' + t.twoFold.toFixed(4) + '</td><td>' +
+    t.loo.toFixed(4) + '</td><td>' + t.wf.toFixed(4) + '</td><td>' + tag(t.verdict) + '</td></tr>';
+  const note = (s) => '<div class="tnote">' + s + '</div>';
+  return '<div class="panel"><h3>Value terms <span>a ' + V.a.toFixed(4) + ' + b ' + V.b.toFixed(4) +
+    ' · ln(TVL + 1) + offset[cat] · n ' + V.n + ' · κ ' + V.offset_rule.kappa + ' · min_n ' + V.offset_rule.min_n + '</span></h3>' +
+    '<table class="terms"><thead><tr><th>Term</th><th>2-fold RMSE</th><th>LOO miss</th><th>Walk-fwd</th><th>Verdict</th></tr></thead><tbody>' +
+    V.terms.map(row).join('') + '</tbody></table>' +
+    note('category is a shrunk mean residual with coefficient fixed at 1 — not a fitted column') +
+    note('dated-only: ' + V.dated.dated + ' of ' + V.dated.priced + ' priced protocols carry a listing date; undated rows fit worse') +
+    note('min_n ' + V.offset_rule.min_n + ': a category needs ' + V.offset_rule.min_n + ' dated priced protocols before its shrunk residual is trusted') +
+    note('Risk Curators: no priced row clears the gate — offset 0 for ' + V.dated.risk_curators + ' ranked rows incl. rank 1–3') +
+    '</div>';
 }
 function oddsTerms() {
   const row = (a) => '<tr' + (a.verdict === 'reference' ? ' class="ref"' : '') + '><td>' + esc(a.term) + '</td><td>' + a.k +
@@ -156,7 +159,7 @@ function rangeStrip() {
     '<span>stated <em>50 / 80</em></span><span class="sep">|</span>' +
     '<span>in-sample <em>' + pair(c.inSample) + '</em></span><span class="sep">|</span>' +
     '<span>two-fold <em>' + pair(c.twoFold) + '</em></span><span class="sep">|</span>' +
-    '<span>walk-forward <em>' + pair(c.walkForward) + '</em> n ' + c.n + '</span><span class="sep">|</span>' +
+    '<span>walk-forward <em>' + pair(c.walkForward) + '</em> n ' + c.walkForward.n + '</span><span class="sep">|</span>' +
     '<span>' + RG.refits + ' refits · median rank span <em>' + RG.median_rank_span + '</em> places · <em>' + RG.stable_pct.toFixed(1) + '%</em> within 5 · median band <em>' + RG.median_band_pct.toFixed(1) + '%</em></span>' +
     '</div>';
 }
@@ -301,6 +304,23 @@ function closestMarginals() {
       '<span class="v">$' + e.perHour.toFixed(2) + '</span><span class="g">' + (e.perHour - F.hurdle_per_hour >= 0 ? '+' : '−') +
       Math.abs(e.perHour - F.hurdle_per_hour).toFixed(2) + '</span>' + tierTag(e.tier) + '</div>').join('') + '</div>';
 }
+/* the set-aside ledger, named, in the same place v10 put it: above the board table */
+function ledgerStrip() {
+  const short = {
+    'Bridge or canonical bridge': 'Bridge',
+    'Liquid staking or restaking receipt': 'Liquid staking',
+    'Exchange-operated chain': 'Exchange chain',
+    'Versioned duplicate': 'Versioned dup',
+    'Wrapped or staked derivative': 'Wrapped/staked',
+  };
+  return '<div class="lstrip"><span class="leq"><b>' + SUM.total + '</b> = <b>' + SUM.ranked + '</b> ranked + <b>' +
+    SUM.live + '</b> live-token + <b>' + SUM.setAside + '</b> set aside</span>' +
+    '<span class="sep">|</span>' +
+    SUM.reasons.map((x) => '<span class="lchip" title="' + esc(x.reason) + ': ' + x.count + ' protocols">' +
+      esc(short[x.reason] || x.reason) + ' <b>' + x.count + '</b></span>').join('') +
+    '<span class="sep">|</span><span class="lsum"><b>' + SUM.passed + '/' + SUM.checked + '</b> checks · <code>' +
+    SUM.checksum.slice(0, 16) + '…</code></span></div>';
+}
 function renderBoard() {
   const body = boardBody();
   const pre = S.group === 'pre';
@@ -309,6 +329,7 @@ function renderBoard() {
     '<div class="twocol mt">' + valueTerms() + oddsTerms() + '</div>' +
     '<div class="mt">' + rangeStrip() + '</div>' +
     boardTools() +
+    (pre ? ledgerStrip() : '') +
     '<table class="board">' + (pre ? tableHead() : liveHead()) +
     '<tbody id="tb">' + (body.rows || '<tr><td colspan="11" class="empty">No row matches this filter.</td></tr>') + '</tbody></table>' +
     '<div class="mt"><div class="cols two">' + (pre ? farmQueue() + closestMarginals() : '') + '</div></div>' +
@@ -345,9 +366,18 @@ function figurePanel(r) {
     row('5', '+ offset[' + esc(r.category || 'none') + ']', off.n ? 'n ' + off.n + ' ≥ ' + V.offset_rule.min_n + ' · shrunk ×' + off.multiple.toFixed(3) : 'n ' + off.n + ' &lt; ' + V.offset_rule.min_n + ' · offset 0', sgn(off.offset), tot.toFixed(4)) +
     row('6', 'exp(·)', 'exp(' + tot.toFixed(4) + ')', usd(val), true) +
     '</tbody></table>' +
+    testedNote() +
     '<div class="note">' + (off.n ? 'Offset admitted: ' + off.n + ' dated priced protocols, shrunk by n / (n + κ), κ ' + V.offset_rule.kappa + '.'
       : 'No offset: ' + esc(r.category || 'this category') + ' has ' + off.n + ' dated priced protocols against a min_n of ' + V.offset_rule.min_n + ', so the term is 0.')
     + ' The odds are a separate model, traced below.</div></div>';
+}
+/* the rejected blocks, scored on the same dated sample and both folds */
+function testedNote() {
+  const at = (label) => V.terms.filter((t) => t.term === label)[0];
+  const pair = (label) => { const t = at(label); return t.twoFold.toFixed(4) + ' / ' + t.wf.toFixed(4); };
+  return '<div class="note tnu"><b>Tested, not used</b> 7-day growth (' + pair('+ 7-day growth') +
+    ') · ln age (' + pair('+ ln age') + ') · chain count (' + pair('+ chain count') +
+    ') — each failed to beat the kept model on both folds on the dated sample, so growth and age price the odds and the farm timing, not the cap.</div>';
 }
 function peersPanel(r) {
   const lr = Math.log(r.tvl_usd + 1);
@@ -464,13 +494,15 @@ function breakEvenPanel(r, e) {
     '<div class="rule">Below <b>' + pct(mid, 2) + '</b> the hours cost more than $' + F.marginal_per_hour + '/hr, so the row is <b>Skip</b>. ' +
     'At the ' + S.drop + '% drop share on the board it returns <b>$' + e.perHour.toFixed(2) + '/hr</b>, so it is <b>' + e.tier + '</b>.</div></div>';
 }
-/* exactly three lines: the arithmetic, the walk check, the out-of-sample scores */
+/* four lines: the arithmetic, the walk check, the out-of-sample scores, the offset gaps */
 function proof3(r) {
   return '<div class="proof"><ol>' +
     '<li><code>' + usd(r.value_usd) + ' × ' + r.odds.toFixed(4) + ' = ' + usd(r.implied_value_usd) + '</code> — implied value, which sets rank #' + r.rank + ' of ' + ROWS.length + '.</li>' +
     '<li><code>walk check</code> ' + WK.rows + ' rows reconcile: max Δ value ' + WK.max_value_delta + ', Δ odds ' + WK.max_odds_delta + ', Δ implied ' + WK.max_implied_delta + '.</li>' +
     '<li><code>odds</code> nested 5-fold Brier ' + O.cvBrier.toFixed(4) + ' against a ' + O.baseBrier.toFixed(4) + ' base, AUC ' + O.cvAuc.toFixed(4) +
     ' · <code>value</code> two-fold RMSE ' + V.twoFoldRmse.toFixed(4) + ', walk-forward ' + V.wfRmse.toFixed(4) + '.</li>' +
+    '<li>Risk Curators: no priced comps — offset 0 for ' + V.dated.risk_curators + ' rows incl. rank 1–3. ' +
+    V.dated.no_offset + '/' + ROWS.length + ' rows get no offset.</li>' +
     '</ol></div>';
 }
 function renderDetail() {

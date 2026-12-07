@@ -74,6 +74,10 @@ export interface ValueDated {
   dated_sd: number; dated_male: number; undated_sd: number; undated_male: number;
   two_fold_all: number; two_fold_dated: number;
 }
+export interface ValueTermRow {
+  term: string; twoFold: number; loo: number; wf: number;
+  verdict: 'baseline' | 'kept' | 'rejected';
+}
 export interface ValueModel {
   a: number; b: number; n: number; l2: number;
   offsets: ValueOffsetRow[];
@@ -89,6 +93,7 @@ export interface ValueModel {
   miss: ValueMiss;
   bootstrap: ValueSpread;
   admission: AdmissionRow[];
+  terms: ValueTermRow[];
   placebo: { deltaRmse: number; deltaWf: number; bar: number; verdict: 'admitted' | 'rejected' };
   guard: string;
   note: string;
@@ -664,6 +669,41 @@ function fitValue(snapshot: Snapshot): ValueModel {
     verdict: 'admitted',
   });
 
+  // leave-one-out miss: refit on the other n−1 dated rows and predict the held-out
+  // one, then take the median multiplicative miss. The offset row re-estimates the
+  // category offsets on the same n−1 training rows through the shipped gate.
+  const looMiss = (Xt: number[][], withOffset: boolean): number => {
+    const abs: number[] = [];
+    for (let i = 0; i < n; i++) {
+      const trIdx: number[] = [];
+      for (let j = 0; j < n; j++) if (j !== i) trIdx.push(j);
+      const bt = ols(trIdx.map(j => Xt[j]!), trIdx.map(j => y[j]!));
+      let o = 0;
+      if (withOffset) {
+        const c = dated[i]!.category ?? '';
+        o = offsetFor(c, catStats(trIdx, bt[0]!, bt[1]!).get(c));
+      }
+      abs.push(Math.abs(y[i]! - (Math.log(valuePredict(bt, Xt[i]!)) + o)));
+    }
+    return round(Math.exp(pct(abs, 0.5)), 4);
+  };
+  const admit = new Map(admission.map(r => [r.term, r]));
+  const withBlock = (key: ValueBlock): number[][] =>
+    valueDesign(dated, snapshot.as_of, ctx, new Set<ValueBlock>(['tvl', key]));
+  const rejected = (term: string, key: ValueBlock, label: string): ValueTermRow => {
+    const r = admit.get(term)!;
+    return { term: label, twoFold: r.rmse, loo: looMiss(withBlock(key), false), wf: r.wf, verdict: 'rejected' };
+  };
+  const terms: ValueTermRow[] = [
+    { term: 'ln TVL', twoFold: admission[0]!.rmse, loo: looMiss(X, false), wf: admission[0]!.wf, verdict: 'baseline' },
+    { term: '+ category offsets · κ ' + VALUE_OFFSET_KAPPA + ' · min_n ' + VALUE_OFFSET_MIN_N,
+      twoFold: admission[1]!.rmse, loo: looMiss(X, true), wf: admission[1]!.wf, verdict: 'kept' },
+    rejected('7-day growth (linear)', 'growth', '+ 7-day growth'),
+    rejected('ln age', 'age', '+ ln age'),
+    rejected('chain count', 'chains', '+ chain count'),
+    rejected('placebo', 'placebo', 'placebo'),
+  ];
+
   // why the fit is dated-only: the same TVL line on all priced rows leaves the
   // undated half visibly further off, and 7 of the 198 ranked rows have no date
   const yAll = priced.map(p => Math.log(p.mcap_usd!));
@@ -707,7 +747,7 @@ function fitValue(snapshot: Snapshot): ValueModel {
     twoFoldRmse: round(twoFoldRmse, 4), twoFoldMale: round(twoFoldMale, 4),
     wfRmse: round(wfRmse, 4), wfMale: round(wfMale, 4),
     residuals: { p10: round(q.p10, 4), p25: round(q.p25, 4), p50: round(q.p50, 4), p75: round(q.p75, 4), p90: round(q.p90, 4) },
-    factors, coverage, miss, bootstrap, admission,
+    factors, coverage, miss, bootstrap, admission, terms,
     placebo: {
       deltaRmse: placeboRow.deltaRmse, deltaWf: placeboRow.deltaWf, bar: MODEL.min_gain,
       verdict: placeboRow.verdict === 'admitted' ? 'admitted' : 'rejected',
