@@ -167,7 +167,7 @@ function valueTerms() {
 function oddsTerms() {
   const row = (a) => '<tr' + (a.verdict === 'reference' ? ' class="ref"' : '') + '><td>' + esc(a.term) + '</td><td>' + a.k +
     '</td><td>' + (a.verdict === 'reference' ? '—' : sgn(a.deltaBrier)) + '</td><td>' + verdictTag(a.verdict) + '</td></tr>';
-  return '<div class="panel"><h3>Odds terms <span>p(traded) = sigmoid(θ · x) · 5-fold Brier, one block at a time</span></h3>' +
+  return '<div class="panel"><h3>Odds terms <span>p(token already live) = sigmoid(θ · x) · 5-fold Brier, one block at a time</span></h3>' +
     '<table class="terms"><thead><tr><th>Block</th><th>k</th><th>Δ Brier</th><th>Verdict</th></tr></thead><tbody>' +
     O.admission.map(row).join('') + '</tbody></table></div>';
 }
@@ -265,7 +265,7 @@ function expandRow(r) {
     '<div class="xgrid">' +
     cell('Value', usd(r.value_usd), usd(r.value_p25) + ' – ' + usd(r.value_p75)) +
     cell('Implied', usd(r.implied_value_usd), 'value × odds') +
-    cell('Odds', r.odds.toFixed(4), 'p(already traded)') +
+    cell('Odds', r.odds.toFixed(4), 'p(token already live)') +
     cell('Net $/hr', '$' + e.perHour.toFixed(2), e.hours.toFixed(2) + ' h hands-on') +
     cell('Gas', '$' + e.fees.toFixed(2), e.tx.reduce((a, b) => a + b, 0) + ' tx over the plan') +
     cell('Break-even', pct(be, 2), 'drop share for $' + F.hurdle_per_hour + '/hr') +
@@ -442,21 +442,22 @@ function detailHead(r, e) {
     ' · 7D ' + chg(r.change_7d) + ' · ' + (r.age_days == null ? 'age unknown' : r.age_days + ' days without a token') + '</p></div>' +
     '<div class="facts"><div><b>' + usd(r.value_usd) + '</b><span>value</span></div>' +
     '<div><b>' + usd(r.implied_value_usd) + '</b><span>implied</span></div>' +
-    '<div class="odds"><b>ODDS ' + r.odds.toFixed(4) + '</b><span>p(already traded)</span></div>' +
+    '<div class="odds"><b>ODDS ' + r.odds.toFixed(4) + '</b><span>p(token already live)</span></div>' +
     '<div><b>$' + e.perHour.toFixed(2) + '</b><span>net $/hr</span></div>' +
     '<div><b>' + pct(be, 2) + '</b><span>break-even</span></div>' +
     '<div><b>' + tierLabel(e.tier) + '</b><span>verdict</span></div></div></div>';
 }
-/* HOW THE FIGURE IS MADE — snapshot TVL → value → odds → implied, every printed term in the order it is applied,
-   each with the running figure beside it. Nothing here is typed in: every cell is computed from this row. */
-function figurePanel(r) {
+/* HOW THE FIGURE IS MADE — the walk is split into its two halves so both stay above the farm economics:
+   value on the left (snapshot TVL → value → implied), odds on the right (θ · x → p). Every cell is computed
+   from this row; nothing here is typed in. */
+const calcCell = (k, term, read, run, out, cls) => '<tr' + (cls ? ' class="' + cls + '"' : '') + '><td class="k">' + k +
+  '</td><td class="term">' + term + '</td><td class="read">' + read + '</td><td class="r v">' + run + '</td><td class="r v">' + out + '</td></tr>';
+function figValuePanel(r) {
   const lnT = Math.log(r.tvl_usd + 1), off = offOf(r);
   const ex = V.offsets_excluded.filter((o) => o.category === r.category)[0];
-  const t1 = V.b * lnT, t2 = V.a + t1, tot = t2 + off.offset, val = Math.exp(tot);
-  const t = r.terms, imp = usd(r.implied_value_usd), vNow = usd(r.value_usd);
-  const oddsAt = (l) => r4(1 / (1 + Math.exp(-l))).toFixed(4);
-  const cells = (k, term, read, run, out, cls) => '<tr' + (cls ? ' class="' + cls + '"' : '') + '><td class="k">' + k +
-    '</td><td class="term">' + term + '</td><td class="read">' + read + '</td><td class="r v">' + run + '</td><td class="r v">' + out + '</td></tr>';
+  const t1 = V.b * lnT, t2 = V.a + t1, tot = t2 + off.offset;
+  const imp = usd(r.implied_value_usd), vNow = usd(r.value_usd);
+  const cells = calcCell;
   const offsetRead = ex ? 'n ' + ex.n + ' &lt; min_n ' + V.offset_rule.min_n + ' — not applied (shrunk ' + sgn(ex.offset) + ')'
     : off.n ? 'n ' + off.n + ' · shrunk ×' + off.multiple.toFixed(3) : 'no category offset — 0';
   /* the six value terms, after the three arithmetic steps that build ln value */
@@ -472,6 +473,15 @@ function figurePanel(r) {
     cells('9', '+ chain count', 'not applied — rejected on both folds', vNow, imp),
     cells('', 'placebo', 'not applied — rejected on both folds', vNow, imp),
   ].join('');
+  return '<div class="panel walkp"><h3>How the figure is made <span>snapshot TVL → value → implied · every printed term, in order</span></h3>' +
+    '<table class="steps calc"><thead><tr><th>Step</th><th>Term</th><th>Reading</th><th class="r">Running</th><th class="r">Implied</th></tr></thead><tbody>' +
+    vrows + '</tbody></table>' +
+    testedNote() + '</div>';
+}
+function figOddsPanel(r) {
+  const t = r.terms;
+  const oddsAt = (l) => r4(1 / (1 + Math.exp(-l))).toFixed(4);
+  const cells = calcCell;
   /* the five kept odds blocks, each applied to the running logit, then the two rejected ones */
   const blocks = [
     ['TVL quintile ' + (t.tvl_bin + 1), 'one-hot · 5 bins on ln(TVL + 1)', t.tvl_b],
@@ -490,12 +500,7 @@ function figurePanel(r) {
       cells('', a.term, 'Δ Brier ' + sgn(a.deltaBrier) + ' — not applied', run.toFixed(4), oddsAt(run))),
     [cells('', 'odds', 'sigmoid(' + run.toFixed(4) + ') — the header figure', run.toFixed(4) + ' log', r.odds.toFixed(4), 'tot')]
   ).join('');
-  return '<div class="panel walkp"><h3>How the figure is made <span>snapshot TVL → value → odds → implied · every printed term, in order</span></h3>' +
-    '<h4>Value</h4>' +
-    '<table class="steps calc"><thead><tr><th>Step</th><th>Term</th><th>Reading</th><th class="r">Running</th><th class="r">Implied</th></tr></thead><tbody>' +
-    vrows + '</tbody></table>' +
-    testedNote() +
-    '<h4>Odds</h4>' +
+  return '<div class="panel walkp"><h3>Odds <span>p(token already live) = sigmoid(θ · x) · every block, in order</span></h3>' +
     '<table class="steps calc"><thead><tr><th>Block</th><th>Term</th><th>Reading</th><th class="r">Running logit</th><th class="r">Odds</th></tr></thead><tbody>' +
     orows + '</tbody></table>' +
     '<div class="calc-eq"><span>value <b>' + usd(r.value_usd) + '</b></span><i>×</i><span>odds <b>' + r.odds.toFixed(4) +
@@ -683,11 +688,14 @@ function renderDetail() {
   const r = ROWS.filter((x) => x.slug === S.slug)[0] || ROWS[0];
   const e = econ(r, S.drop, S.hold);
   return detailHead(r, e) +
-    '<div class="drow w">' + figurePanel(r) +
-      '<div class="stack">' + valueTerms() + oddsTerms() + '</div>' +
+    /* three columns, one row: the walk keeps its full chain on the left and middle, and the farm
+       economics — plan, carry bridge, sensitivity grid, exit rules — sits in the right column, above the fold */
+    '<div class="drow w3">' +
+      '<div class="wcol">' + figValuePanel(r) + valueTerms() + '</div>' +
+      '<div class="wcol">' + figOddsPanel(r) + oddsTerms() + sensPanel(r, e) + '</div>' +
+      '<div class="wcol">' + farmPanel(r, e) + triggerPanel(r, e) + '</div>' +
     '</div>' +
-    '<div class="drow f">' + farmPanel(r, e) + '</div>' +
-    '<div class="drow c">' + sensPanel(r, e) + breakEvenPanel(r, e) + triggerPanel(r, e) + '</div>' +
+    '<div class="drow c">' + breakEvenPanel(r, e) + '</div>' +
     '<div class="mt">' + proof3(r) + '</div>' +
     '<div class="drow a">' + peersPanel(r) + curvePanel(r) + '</div>' +
     '<div class="drow f">' + tracePanel(r) + '</div>';

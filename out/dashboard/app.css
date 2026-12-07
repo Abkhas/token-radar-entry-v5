@@ -233,11 +233,11 @@ table.board tbody tr.xrow>td{padding:0;border-bottom:1px solid var(--rule-2);bac
 
 /* ---------- detail ---------- */
 .detail-head{display:grid;grid-template-columns:auto auto 1fr auto;align-items:center;gap:18px;
-  padding:3px 0 10px;border-bottom:2px solid var(--ink)}
+  padding:1px 0 6px;border-bottom:2px solid var(--ink)}
 .back{font:500 11px/1 var(--sans);letter-spacing:.08em;text-transform:uppercase;color:var(--muted);text-decoration:none;border:1px solid var(--rule-2);padding:7px 10px}
 .back:hover{background:var(--ink);color:var(--paper);border-color:var(--ink)}
 .rank-badge{font:600 26px/1 var(--serif);color:var(--ox);min-width:44px}
-.detail-head h2{font:600 27px/1.05 var(--serif);letter-spacing:-.015em}
+.detail-head h2{font:600 24px/1.05 var(--serif);letter-spacing:-.015em}
 .detail-head p{margin:4px 0 0;font:400 12.5px/1.35 var(--sans);color:var(--muted)}
 .facts{display:flex;gap:0;border-left:1px solid var(--rule)}
 .facts>div{padding:0 16px;border-right:1px solid var(--rule);text-align:right}
@@ -302,25 +302,68 @@ table.grid tr:last-child td{border-bottom:0}
 .panel.wide{margin-top:11px}
 
 /* ---------- detail layout ---------- */
-.drow{display:grid;gap:14px;align-items:start;margin-top:12px}
+.drow{display:grid;gap:12px;align-items:start;margin-top:7px}
 .drow.a{grid-template-columns:.9fr 1.1fr}
 .drow.b{grid-template-columns:1fr 1fr}
 .drow.c{grid-template-columns:1.3fr .96fr .8fr}
 .drow.f{grid-template-columns:1fr}
 .drow.w{grid-template-columns:1.16fr 1fr}
+/* v16: the walk's two halves side by side, each above its own term scores */
+.drow.w2{grid-template-columns:1.02fr 1fr;gap:12px}
+/* three-column face: value walk · odds walk · farm economics, all in one row */
+.drow.w3{grid-template-columns:421px minmax(0,1fr) 463px;gap:12px}
+.wcol{display:grid;gap:8px;align-content:start;min-width:0}
+
+/* v16 compaction: this one frame holds the walk, the term tables and the farm economics.
+   Every rule below is scoped to the detail rows, so the board face does not move. */
+.drow .panel{padding:5px 11px 7px}
+.drow .panel>h3{font-size:11.5px;padding-bottom:4px;margin-bottom:4px}
+.drow .panel>h3 span{font-size:10px}
+.drow table.steps{font:400 11.5px/1.2 var(--sans)}
+.drow table.steps th{padding:0 6px 3px 0;font-size:9px}
+.drow table.steps td{padding:1px 6px 1px 0}
+.drow table.steps td.k{font-size:10.5px}
+.drow table.steps td.v{font-size:11px}
+.drow table.terms{font:400 11.5px/1.2 var(--sans)}
+.drow table.terms th{padding-bottom:2px;font-size:9px}
+.drow table.terms td{padding:1px 0}
+.drow table.terms td:first-child{font-size:11px}
+.drow .tnote{font:400 10px/1.3 var(--sans);padding-top:2px}
+.drow .note{font:400 9.5px/1.24 var(--sans);margin-top:4px}
+.drow table.grid{font:400 11px/1.15 var(--sans)}
+.drow table.grid th{font-size:9px;padding-bottom:2px}
+.drow table.grid td{padding:0}
+.drow table.calc th:nth-child(2){width:108px}
+.drow table.farmsteps{font:400 11px/1.18 var(--sans)}
+.drow table.farmsteps th{padding-bottom:3px;font-size:9px}
+.drow table.farmsteps td{padding:1px 8px 1px 0}
+.drow table.farmsteps td.c{width:60px}
+.drow table.farmsteps td.t{width:84px}
+.drow table.farmsteps td.c,.drow table.farmsteps td.t,.drow table.farmsteps td.x{font:500 11px/1.3 var(--mono)}
+.drow table.farmsteps tr.tot td{padding-top:3px}
+.drow .farmnet{margin-top:5px}
+.drow .farmnet>div{padding:3px 8px}
+.drow .farmnet b{font-size:12.5px}
+.drow .cost{margin-top:5px;padding-top:5px;font-size:11px}
+.drow .rule{margin-top:4px;padding:3px 8px;font:400 10.5px/1.3 var(--sans)}
+.drow .be-hero{padding:2px 0 5px}
+.drow .be-hero b{font-size:26px}
 
 /* the derivation walk: fixed numeric columns, the reading cell takes the slack */
 table.calc{table-layout:fixed}
-table.calc th:nth-child(1){width:46px}
-table.calc th:nth-child(2){width:126px}
-table.calc th:nth-child(4){width:94px}
-table.calc th:nth-child(5){width:84px}
-table.calc td.term{font-family:var(--mono);font-size:11.5px;line-height:1.3;color:var(--ink-2)}
-table.calc td.read{font:400 11.5px/1.32 var(--sans);color:var(--muted);white-space:normal;padding-right:14px}
-table.calc td.v{font-size:12px}
-.calc-eq{display:flex;align-items:baseline;flex-wrap:wrap;gap:7px;margin-top:11px;padding-top:9px;border-top:1px solid var(--ink);
-  font:400 11.5px/1.4 var(--sans);color:var(--ink-2)}
-.calc-eq b{font:600 15px/1 var(--mono);font-variant-numeric:tabular-nums;color:var(--ink)}
+table.calc th{padding-bottom:3px}
+table.calc th:nth-child(1){width:26px}
+table.calc th:nth-child(2){width:120px}
+table.calc th:nth-child(4){width:76px}
+table.calc th:nth-child(5){width:72px}
+table.calc td{padding-top:0;padding-bottom:0}
+table.calc td.term{font-family:var(--mono);font-size:10.5px;line-height:1.2;color:var(--ink-2)}
+table.calc td.read{font:400 10px/1.2 var(--sans);color:var(--muted);white-space:normal;padding-right:8px}
+table.calc td.v{font-size:11px;line-height:1.2}
+table.calc tr.tot td{padding-top:3px}
+.calc-eq{display:flex;align-items:baseline;flex-wrap:wrap;gap:6px;margin-top:5px;padding-top:5px;border-top:1px solid var(--ink);
+  font:400 10px/1.35 var(--sans);color:var(--ink-2)}
+.calc-eq b{font:600 12.5px/1 var(--mono);font-variant-numeric:tabular-nums;color:var(--ink)}
 .calc-eq i{font-style:normal;font-size:13px;color:var(--rule-2)}
 .calc-eq em{margin-left:auto;font-style:normal;font:400 11px/1.35 var(--sans);color:var(--muted);text-align:right}
 .trace2{display:grid;grid-template-columns:1fr 1fr;gap:0 20px}
