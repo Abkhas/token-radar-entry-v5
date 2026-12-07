@@ -23,7 +23,7 @@ category offset            7    1.9369  -0.0227    1.9077  -0.0136  admitted
 ln age                     3    1.9901  +0.0305    1.9461  +0.0248  rejected
 chain count                3    2.0179  +0.0583    1.9400  +0.0187  rejected
 category                   9    1.9947  +0.0351    2.0409  +0.1196  rejected
-chain membership          14    2.0885  +0.1289    2.0263  +0.1050  rejected
+chain membership          42    4.2102  +2.2506    4.6210  +2.6997  rejected
 ln TVL × growth            3    2.0057  +0.0461    1.9826  +0.0613  rejected
 growth × age               3    2.1008  +0.1412    1.9700  +0.0487  rejected
 ln TVL squared             3    2.0624  +0.1028    1.9554  +0.0341  rejected
@@ -57,28 +57,28 @@ Risk Curators: one priced row in the fit (n=1) sits below the 4+ rule, so offset
 ## Odds model
 
 label: protocol already has a traded token · base rate 54.88% · base Brier 0.2476
-nested CV Brier 0.1970 · AUC 0.763 · 52 columns · ridge L2 3 · two-fold RMSE 0.4494
+nested CV Brier 0.1890 · AUC 0.783 · 82 columns · ridge L2 3 · two-fold RMSE 0.4410
 odds = sigmoid(theta · x) — the fitted logit is printed on every board row beside the odds it implies.
 
 ### Odds admission — 5-fold Brier + two-fold RMSE, a block must lower both by 0.001
 
 term                       k    brier    delta     rmse    delta  verdict
 TVL quintile               6   0.2483        —   0.4964        —  reference
-days-no-token quartile    10   0.2306  -0.0177   0.4795  -0.0169  admitted
-7-day growth sign         12   0.2281  -0.0025   0.4777  -0.0018  admitted
-chain count               13   0.2297  +0.0016   0.4769  -0.0008  rejected
-category                  40   0.2055  -0.0225   0.4616  -0.0161  admitted
-chain membership          52   0.1957  -0.0098   0.4494  -0.0122  admitted
-placebo (FNV-1a)          53   0.1958  +0.0001   0.4496  +0.0002  rejected
+days-no-token 7 bins      14   0.2140  -0.0343   0.4615  -0.0348  admitted
+7-day growth sign         16   0.2145  +0.0005   0.4627  +0.0012  rejected
+chain count               15   0.2164  +0.0024   0.4617  +0.0001  rejected
+category                  42   0.1950  -0.0190   0.4474  -0.0141  admitted
+chain membership          82   0.1890  -0.0059   0.4410  -0.0065  admitted
+placebo (FNV-1a)          83   0.1892  +0.0002   0.4411  +0.0001  rejected
 
-placebo: delta Brier +0.0001, delta RMSE +0.0002 -> rejected
+placebo: delta Brier +0.0002, delta RMSE +0.0001 -> rejected
 
-hedge re-test: lambda 0 averaging the fitted logit with the TVL quintile only logit, chosen on the inner folds of the same nested 5-fold split -> Brier 0.1970 (+0.0000), AUC 0.763 (+0.0000) -> rejected; the shipped odds are the unhedged fit.
+hedge re-test: lambda 0 averaging the fitted logit with the TVL quintile only logit, chosen on the inner folds of the same nested 5-fold split -> Brier 0.1890 (+0.0000), AUC 0.783 (+0.0000) -> rejected; the shipped odds are the unhedged fit.
 
 ## Walk verification
 
 198 rows, max delta value 0, max delta odds 0, max delta implied 0
-rank 1 bitfi-basis: $27.85M value x 0.8416 odds = $23.44M implied
+rank 1 bitfi-basis: $27.85M value x 0.7142 odds = $19.89M implied
 
 spot check (run from the repo root after a build):
 

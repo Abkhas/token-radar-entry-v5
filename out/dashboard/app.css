@@ -63,11 +63,11 @@ main{padding:9px 22px 0;overflow:auto;min-height:0}
 .card i{display:block;font:400 10px/1.25 var(--sans);font-style:normal;color:var(--muted)}
 
 /* ---------- panels ---------- */
-.panel{border:1px solid var(--rule-2);background:var(--paper);padding:5px 11px 6px;min-width:0}
+.panel{border:1px solid var(--rule-2);background:var(--paper);padding:4px 10px 4px;min-width:0}
 .panel>h3{
   display:flex;justify-content:space-between;align-items:baseline;gap:10px;
   font:600 10.5px/1.2 var(--sans);letter-spacing:.1em;text-transform:uppercase;
-  padding-bottom:5px;margin-bottom:4px;border-bottom:1px solid var(--rule);
+  padding-bottom:4px;margin-bottom:3px;border-bottom:1px solid var(--rule);
 }
 .panel>h3 span{font:400 10px/1.2 var(--sans);letter-spacing:0;text-transform:none;color:var(--muted)}
 .panel>h4{font:600 10px/1.2 var(--sans);letter-spacing:.09em;text-transform:uppercase;color:var(--ink-2);margin:7px 0 3px}
@@ -230,14 +230,14 @@ table.board td.cat{font-size:11px;color:var(--ink-2)}
 table.steps{width:100%;border-collapse:collapse;font:400 11.5px/1.25 var(--sans)}
 table.steps th{text-align:left;font:500 9px/1 var(--sans);letter-spacing:.08em;text-transform:uppercase;color:var(--muted);padding:0 6px 3px 0;border-bottom:1px solid var(--rule)}
 table.steps th.r,table.steps td.r{text-align:right}
-table.steps td{padding:2px 6px 2px 0;border-bottom:1px dotted var(--rule);font-variant-numeric:tabular-nums}
+table.steps td{padding:1px 6px 1px 0;border-bottom:1px dotted var(--rule);font-variant-numeric:tabular-nums}
 table.steps td.k{font-family:var(--mono);font-size:10.5px;color:var(--ink-2)}
 table.steps td.v{font-family:var(--mono);font-size:11px}
 table.steps tr:last-child td{border-bottom:0}
 table.steps tr.tot td{font-weight:600;border-top:1px solid var(--ink);border-bottom:0;padding-top:4px}
 
 .farm{display:grid;grid-template-columns:1fr;gap:0}
-.farm .st{display:grid;grid-template-columns:13px 1fr;gap:5px;padding:1px 0;border-bottom:1px dotted var(--rule);font:400 10.5px/1.28 var(--sans)}
+.farm .st{display:grid;grid-template-columns:13px 1fr;gap:5px;padding:0;border-bottom:1px dotted var(--rule);font:400 10.5px/1.26 var(--sans)}
 .farm .st .i{font:500 9px/1.3 var(--mono);color:var(--ox)}
 .farm .st b{font-weight:600}
 .farm .st em{font-style:normal;font-family:var(--mono);font-size:10px;color:var(--muted)}
@@ -257,7 +257,7 @@ table.grid th:first-child{text-align:left}
 table.grid td{padding:2px 0;border-bottom:1px dotted var(--rule);text-align:right;font-variant-numeric:tabular-nums}
 table.grid td:first-child{text-align:left;color:var(--ink-2)}
 table.grid tr:last-child td{border-bottom:0}
-.bar{display:flex;align-items:baseline;gap:12px;padding:2px 0 8px;border-bottom:2px solid var(--ink);margin-bottom:9px}
+.bar{display:flex;align-items:baseline;gap:12px;padding:2px 0 6px;border-bottom:2px solid var(--ink);margin-bottom:6px}
 .bar h2{font:600 20px/1 var(--serif)}
 .bar p{margin:0;font:400 11px/1.3 var(--sans);color:var(--muted);flex:1}
 .bar .count{font:400 10.5px/1.3 var(--mono);color:var(--ink-2);text-align:right}
@@ -265,7 +265,7 @@ table.grid tr:last-child td{border-bottom:0}
 .panel.wide{margin-top:9px}
 
 /* ---------- detail layout ---------- */
-.drow{display:grid;gap:8px;align-items:start;margin-top:7px}
+.drow{display:grid;gap:6px;align-items:start;margin-top:5px}
 .drow.a{grid-template-columns:1.3fr 1fr}
 .drow.b{grid-template-columns:1fr 1fr}
 .drow.c{grid-template-columns:1.8fr 1fr 1fr}
@@ -286,7 +286,7 @@ table.steps tr[data-slug]:hover td{background:var(--paper-2)}
 .rule{margin-top:6px;padding:5px 8px;border-left:2px solid var(--ox);background:var(--paper-2);
   font:400 10.5px/1.4 var(--sans);color:var(--ink-2)}
 .rule b{color:var(--ink)}
-.be-hero{display:flex;align-items:baseline;gap:9px;padding:4px 0 6px}
+.be-hero{display:flex;align-items:baseline;gap:9px;padding:2px 0 4px}
 .be-hero b{font:600 26px/1 var(--serif);letter-spacing:-.02em;color:var(--ox);font-variant-numeric:tabular-nums}
 .be-hero span{font:400 10.5px/1.3 var(--sans);color:var(--muted)}
 table.sens td.keep{color:var(--green);font-weight:600}
@@ -308,6 +308,77 @@ table.grid tr.ref td{color:var(--muted);font-style:italic}
 .verify{display:grid;grid-template-columns:repeat(6,1fr);gap:0;margin-top:9px;border:1px solid var(--rule-2)}
 .vcheck{padding:5px 8px;border-left:1px solid var(--rule);min-width:0}
 .vcheck:first-child{border-left:0}
+
+/* ---------- v14 proof strip + never-ranked bar, folded flat onto the board ---------- */
+.proofbox{border:1px solid var(--rule-2);border-left:3px solid var(--green);background:var(--paper-2)}
+.vline{
+  display:flex;align-items:center;gap:0 8px;flex-wrap:nowrap;overflow:hidden;
+  padding:2px 10px;font:400 10.5px/1.3 var(--sans);color:var(--ink-2);white-space:nowrap;
+}
+.vline .vl-t{font:600 9px/1 var(--sans);letter-spacing:.12em;text-transform:uppercase;color:var(--green)}
+.vline b{font:600 10.5px/1 var(--mono);color:var(--ink);font-variant-numeric:tabular-nums}
+.vline .sep{color:var(--rule-2)}
+.vline .vl-tail{margin-left:auto;color:var(--muted);font-size:9.5px}
+.splitline{
+  display:flex;align-items:center;gap:12px;padding:2px 10px 2px;border-top:1px solid var(--rule);
+  background:var(--paper);font:400 10px/1.3 var(--sans);color:var(--muted);white-space:nowrap;overflow:hidden;
+}
+.nbar{display:flex;width:230px;height:9px;border:1px solid var(--rule-2);background:var(--paper-2)}
+.nbar .ns{display:flex;align-items:center;justify-content:center;border-left:1px solid var(--paper)}
+.nbar .ns:first-child{border-left:0}
+.nbar b{font:600 7.5px/1 var(--mono);color:var(--paper)}
+.ns.r{background:var(--ink)}
+.ns.l{background:var(--slate)}
+.ns.s{background:var(--rule-2)}
+.nlegend{display:flex;align-items:center;gap:0 10px}
+.nlegend span{display:flex;align-items:center;gap:4px;color:var(--ink-2)}
+.nlegend i{display:block;width:7px;height:7px}
+.nlegend b,.nbuckets b{font:600 9.5px/1 var(--mono);color:var(--ink);font-variant-numeric:tabular-nums}
+.nbuckets{display:flex;align-items:center;gap:0 9px;margin-left:auto;font-size:9.5px;color:var(--muted)}
+.nbuckets>b{font:600 9px/1 var(--sans);letter-spacing:.09em;text-transform:uppercase;color:var(--ox)}
+
+/* ---------- v13 expanded first row (rank 1 in full, on the board) ---------- */
+table.board tr.xrow td{padding:0;background:var(--paper-2);border-bottom:1px solid var(--rule)}
+.xline{display:flex;align-items:center;gap:0 13px;padding:1px 8px 1px;white-space:nowrap;overflow:hidden}
+.xbadge{font:600 8.5px/1 var(--sans);letter-spacing:.1em;text-transform:uppercase;color:var(--paper);background:var(--ox);padding:3px 5px}
+.xc em{display:block;font-style:normal;font:500 8px/1 var(--sans);letter-spacing:.07em;text-transform:uppercase;color:var(--muted)}
+.xc b{display:block;margin-top:1px;font:600 10.5px/1 var(--mono);font-variant-numeric:tabular-nums;color:var(--ink)}
+.xmore{margin-left:auto;font:500 9px/1 var(--sans);letter-spacing:.07em;text-transform:uppercase;color:var(--ox);text-decoration:none}
+.xclose{border:1px solid var(--rule-2);background:var(--paper);width:16px;height:16px;padding:0;cursor:pointer;font:400 11px/1 var(--sans);color:var(--muted)}
+.xclose:hover{color:var(--ink);border-color:var(--ink)}
+
+/* ---------- v14 carry bridge on the farm plan + EXIT block ---------- */
+.farmnet{
+  display:flex;align-items:baseline;gap:2px 11px;flex-wrap:wrap;margin-top:3px;padding-top:3px;border-top:1px solid var(--rule);
+  font:400 10px/1.3 var(--sans);color:var(--muted);
+}
+.farmnet b{font:600 10.5px/1 var(--mono);font-variant-numeric:tabular-nums;color:var(--ink)}
+.farmnet em{font-style:normal;color:var(--muted)}
+.farmnet .fn{color:var(--ink-2)}
+.exit{
+  display:flex;align-items:baseline;gap:2px 13px;flex-wrap:wrap;margin-top:4px;padding:4px 7px;
+  border-left:2px solid var(--ox);background:var(--paper-2);font:400 10.5px/1.4 var(--sans);color:var(--ink-2);
+}
+.exit .xt{font:600 8.5px/1 var(--sans);letter-spacing:.1em;text-transform:uppercase;color:var(--ox)}
+.exit b{font:600 10.5px/1 var(--mono);font-variant-numeric:tabular-nums;color:var(--ink)}
+
+/* ---------- fold budget: the proof strip and expanded row are paid for, not stacked ---------- */
+main{padding:7px 22px 0}
+.mt{margin-top:7px}
+.cards .card{padding:6px 11px 6px}
+.card b{font-size:19px;margin:3px 0 1px}
+.strip{padding:4px 11px}
+.tools{padding:6px 0 5px}
+.lstrip{padding:3px 11px;margin:0 0 5px}
+table.board td{padding-top:1px;padding-bottom:1px}
+.vcell{padding-top:1px;padding-bottom:1px}
+.rb{height:8px}
+.rb .track{top:3.5px}
+.rb .wh{top:1px;height:6px}
+.rb .iqr{top:0.5px;height:7px}
+.rb .dot{top:0.5px}
+.lstrip .lchip.off{border-color:var(--ox);color:var(--ox)}
+.lstrip .lchip.off b{color:var(--ox)}
 .vcheck b{display:block;font:500 9.5px/1.3 var(--sans);color:var(--green);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .vcheck span{display:block;font:400 9.5px/1.3 var(--sans);color:var(--muted)}
 .vcheck.bad b{color:var(--ox)}

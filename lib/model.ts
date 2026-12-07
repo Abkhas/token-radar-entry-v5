@@ -57,6 +57,10 @@ export interface OddsAdmissionRow {
   verdict: 'reference' | 'admitted' | 'rejected';
 }
 export interface ReliabilityBin { lo: number; hi: number; n: number; predicted: number; actual: number }
+export interface OddsCalibration {
+  slope: number; intercept: number; max_gap: number; bins: number;
+  platt: { brier: number; auc: number; deltaBrier: number; verdict: 'gain' | 'no gain' };
+}
 export interface ValueSpread {
   refits: number;
   a_sd: number; b_sd: number; value_sd: number;
@@ -114,6 +118,7 @@ export interface OddsModel {
   inBrier: number; inAuc: number;
   cvBrier: number; cvAuc: number; twoFoldRmse: number;
   reliability: ReliabilityBin[];
+  calibration: OddsCalibration;
   admission: OddsAdmissionRow[];
   placebo: { deltaBrier: number; deltaRmse: number; bar: number; verdict: 'admitted' | 'rejected' };
   hedge: OddsHedge;
@@ -388,7 +393,10 @@ const VALUE_CATS_MIN = 4;
 const VALUE_OFFSET_MIN_N = 4;
 const VALUE_OFFSET_KAPPA = 10;
 const CAT_CAP = 28;
-const CHAIN_CAP = 12;
+const CHAIN_CAP = 40;
+// quantile knots for the odds model's binned columns (one bin above the top cut)
+const ODDS_TVL_Q = [0.2, 0.4, 0.6, 0.8];
+const ODDS_AGE_Q = [0.14, 0.29, 0.43, 0.57, 0.71, 0.86];
 
 function valueCats(priced: Protocol[]): string[] {
   const counts = new Map<string, number>();
@@ -779,9 +787,12 @@ function oddsFeatures(p: Protocol, asOf: string, spec: OddsSpec, active: Set<Odd
     for (let q = 0; q <= spec.tvlCuts.length; q++) x.push(bin === q ? 1 : 0);
   }
   if (active.has('age')) {
-    const age = ageDays(asOf, p.listed_at) ?? MODEL.unknown_age_days;
-    const bin = binOf(spec.ageCuts, age);
+    const real = ageDays(asOf, p.listed_at);
+    const bin = binOf(spec.ageCuts, real ?? MODEL.unknown_age_days);
     for (let q = 0; q <= spec.ageCuts.length; q++) x.push(bin === q ? 1 : 0);
+    // a missing listing date is not the same row as a 365-day-old protocol: the flag gives
+    // the undated rows their own shift instead of folding them into the 12-month bin
+    x.push(real === null ? 1 : 0);
   }
   if (active.has('growth')) {
     const g = p.change_7d ?? 0;
@@ -797,7 +808,10 @@ function oddsFeatures(p: Protocol, asOf: string, spec: OddsSpec, active: Set<Odd
 function oddsNames(spec: OddsSpec, active: Set<OddsBlock>): string[] {
   const names: string[] = ['intercept'];
   if (active.has('tvl')) for (let q = 0; q <= spec.tvlCuts.length; q++) names.push(`tvl_q${q + 1}`);
-  if (active.has('age')) for (let q = 0; q <= spec.ageCuts.length; q++) names.push(`age_q${q + 1}`);
+  if (active.has('age')) {
+    for (let q = 0; q <= spec.ageCuts.length; q++) names.push(`age_q${q + 1}`);
+    names.push('age_unknown');
+  }
   if (active.has('growth')) names.push('growth_up', 'growth_down');
   if (active.has('chains')) names.push('chain_count');
   if (active.has('category')) for (const c of spec.cats) names.push(`cat:${c}`);
@@ -842,8 +856,8 @@ function fitOdds(snapshot: Snapshot): OddsModel {
   const tvlVals = rows.map(p => Math.log(p.tvl_usd + 1));
   const ageVals = rows.map(p => ageDays(snapshot.as_of, p.listed_at) ?? MODEL.unknown_age_days);
   const spec: OddsSpec = {
-    tvlCuts: [0.2, 0.4, 0.6, 0.8].map(q => pct(tvlVals, q)),
-    ageCuts: [0.25, 0.5, 0.75].map(q => pct(ageVals, q)),
+    tvlCuts: ODDS_TVL_Q.map(q => pct(tvlVals, q)),
+    ageCuts: ODDS_AGE_Q.map(q => pct(ageVals, q)),
     cats: valueCats(rows),
     chainNames: chainNames(rows),
   };
@@ -861,7 +875,7 @@ function fitOdds(snapshot: Snapshot): OddsModel {
 
   const blocks: { key: OddsBlock; term: string; detail: string }[] = [
     { key: 'tvl', term: 'TVL quintile', detail: '5 bins on ln(TVL + 1)' },
-    { key: 'age', term: 'days-no-token quartile', detail: '4 bins on days since listing, unknown age at 365 days' },
+    { key: 'age', term: `days-no-token ${ODDS_AGE_Q.length + 1} bins`, detail: `${ODDS_AGE_Q.length + 1} quantile bins on days since listing, unknown age at ${MODEL.unknown_age_days} days, plus a flag for the ${rows.filter(p => ageDays(snapshot.as_of, p.listed_at) == null).length} rows with no listing date` },
     { key: 'growth', term: '7-day growth sign', detail: 'two dummies: up or down over 7 days' },
     { key: 'chains', term: 'chain count', detail: 'number of chains, one linear column' },
     { key: 'category', term: 'category', detail: `one-hot for ${spec.cats.length} categories with at least ${VALUE_CATS_MIN} protocols` },
@@ -894,20 +908,31 @@ function fitOdds(snapshot: Snapshot): OddsModel {
   // headline: nested CV — outer 5 folds, inner 3 folds choose the ridge strength
   const X = rows.map(p => oddsFeatures(p, snapshot.as_of, spec, active));
   const oof = new Array<number>(y.length).fill(0.5);
+  // route 1 of the refit: a Platt map fitted on the inner-fold predictions of each training part
+  // and applied to that fold's held-out rows. It is measured on the identical split as the headline;
+  // it ships only if it beats the plain sigmoid.
+  const oofPlatt = new Array<number>(y.length).fill(0.5);
+  const lg = (p: number): number => Math.log(clamp(p, 1e-6, 1 - 1e-6) / (1 - clamp(p, 1e-6, 1 - 1e-6)));
   for (let f = 0; f < MODEL.cv_folds; f++) {
     const trIdx: number[] = [], teIdx: number[] = [];
     for (let i = 0; i < y.length; i++) (i % MODEL.cv_folds === f ? teIdx : trIdx).push(i);
     if (!teIdx.length || !trIdx.length) continue;
-    let inner = l2, innerBest = Infinity;
+    let inner = l2, innerBest = Infinity, innerOof: number[] = [];
     for (const cand of l2Grid) {
-      const m = cvOdds(trIdx.map(i => X[i]!), trIdx.map(i => y[i]!), cand, 3).brier;
-      if (m < innerBest - 1e-9) { innerBest = m; inner = cand; }
+      const m = cvOdds(trIdx.map(i => X[i]!), trIdx.map(i => y[i]!), cand, 3);
+      if (m.brier < innerBest - 1e-9) { innerBest = m.brier; inner = cand; innerOof = m.oof; }
     }
     const b = logitFit(trIdx.map(i => X[i]!), trIdx.map(i => y[i]!), inner);
     for (const i of teIdx) oof[i] = sigmoid(dot(b, X[i]!));
+    if (innerOof.length === trIdx.length) {
+      const bPlatt = logitFit(innerOof.map(p => [1, lg(p)]), trIdx.map(i => y[i]!), 1e-6, 40);
+      for (const i of teIdx) oofPlatt[i] = sigmoid((bPlatt[0] ?? 0) + (bPlatt[1] ?? 1) * lg(oof[i]!));
+    }
   }
   const cvBrier = mean(oof.map((p, i) => (p - y[i]!) ** 2));
   const cvAuc = aucOf(oof.map((p, i) => ({ score: p, y: y[i]! })));
+  const plattBrier = mean(oofPlatt.map((p, i) => (p - y[i]!) ** 2));
+  const plattAuc = aucOf(oofPlatt.map((p, i) => ({ score: p, y: y[i]! })));
   const twoFoldRmse = twoFoldOdds(X, y, l2);
 
   // §5 hedge re-test: average the fitted logit with the parsimonious TVL-only logit.
@@ -997,6 +1022,24 @@ function fitOdds(snapshot: Snapshot): OddsModel {
     };
   }).filter(b => b.n > 0);
 
+  // reliability slope: weighted least squares of observed on predicted across the printed bins.
+  // 1.00 would mean perfect calibration; below 1 means the top of the range is over-predicted.
+  const cal = (() => {
+    let sw = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
+    for (const b of bins) { sw += b.n; sx += b.n * b.predicted; sy += b.n * b.actual; sxx += b.n * b.predicted * b.predicted; sxy += b.n * b.predicted * b.actual; }
+    const den = sw * sxx - sx * sx;
+    const slope = den ? (sw * sxy - sx * sy) / den : 0;
+    return { slope, intercept: sw ? (sy - slope * sx) / sw : 0 };
+  })();
+  const calibration: OddsCalibration = {
+    slope: round(cal.slope, 4), intercept: round(cal.intercept, 4),
+    max_gap: round(Math.max(...bins.map(b => Math.abs(b.actual - b.predicted))), 3), bins: bins.length,
+    platt: {
+      brier: round(plattBrier, 4), auc: round(plattAuc, 4), deltaBrier: round(plattBrier - cvBrier, 4),
+      verdict: plattBrier < cvBrier - 1e-9 ? 'gain' : 'no gain',
+    },
+  };
+
   return {
     tvlCuts: spec.tvlCuts.map(v => round(v, 4)),
     ageCuts: spec.ageCuts.map(v => round(v, 2)),
@@ -1005,7 +1048,7 @@ function fitOdds(snapshot: Snapshot): OddsModel {
     baseRate: round(baseRate, 4), baseBrier: round(baseBrier, 4),
     inBrier: round(inBrier, 4), inAuc: round(inAuc, 4),
     cvBrier: round(cvBrier, 4), cvAuc: round(cvAuc, 4), twoFoldRmse: round(twoFoldRmse, 4),
-    reliability: bins, admission,
+    reliability: bins, calibration, admission,
     placebo: {
       deltaBrier: placeboRow.deltaBrier, deltaRmse: placeboRow.deltaRmse, bar: MODEL.min_gain,
       verdict: placeboRow.verdict === 'admitted' ? 'admitted' : 'rejected',
@@ -1014,7 +1057,7 @@ function fitOdds(snapshot: Snapshot): OddsModel {
       ...hedge,
       beta: hedge.verdict === 'adopted' ? logitFit(XSimple, y, l2, 40).map(v => round(v, 6)) : [],
     },
-    note: `Logistic regression on ${X[0]!.length} columns fitted to the ${y.length} snapshot protocols. Label: the protocol already has a traded token. Nested cross-validation (outer ${MODEL.cv_folds} folds, inner 3 folds choosing the ridge strength) is the headline; the ridge strength in the shipped coefficients is ${l2}.`,
+    note: `Logistic regression on ${X[0]!.length} columns fitted to the ${y.length} snapshot protocols. Label: the protocol already has a traded token. Nested cross-validation (outer ${MODEL.cv_folds} folds, inner 3 folds choosing the ridge strength) is the headline; the ridge strength in the shipped coefficients is ${l2}. Days-since-listing enters as ${spec.ageCuts.length + 1} bins plus a flag for the ${rows.filter(p => ageDays(snapshot.as_of, p.listed_at) === null).length} rows with no listing date; the printed terms sum the bin and the flag into one age term. Calibration was tested before features: a Platt map fitted inside each training part scores Brier ${round(plattBrier, 4)} against ${round(cvBrier, 4)} for the plain sigmoid on the identical held-out rows, so no rectifier is shipped.`,
   };
 }
 
@@ -1036,7 +1079,7 @@ function scoreWith(p: Protocol, asOf: string, value: ValueModel, odds: OddsModel
   const active = new Set<OddsBlock>();
   for (const name of odds.names) {
     if (name.startsWith('tvl_q')) active.add('tvl');
-    else if (name.startsWith('age_q')) active.add('age');
+    else if (name.startsWith('age_q') || name === 'age_unknown') active.add('age');
     else if (name === 'growth_up') active.add('growth');
     else if (name === 'chain_count') active.add('chains');
     else if (name.startsWith('cat:')) active.add('category');
@@ -1054,7 +1097,13 @@ function scoreWith(p: Protocol, asOf: string, value: ValueModel, odds: OddsModel
   let cursor = 1;
   let tvlB = 0, ageB = 0, growthB = 0;
   if (active.has('tvl')) { tvlB = odds.beta[cursor + tvlBin] ?? 0; cursor += odds.tvlCuts.length + 1; }
-  if (active.has('age')) { ageB = odds.beta[cursor + ageBin] ?? 0; cursor += odds.ageCuts.length + 1; }
+  if (active.has('age')) {
+    const real = ageDays(asOf, p.listed_at);
+    const bin = binOf(odds.ageCuts, real ?? MODEL.unknown_age_days);
+    let ageB_ = (odds.beta[cursor + bin] ?? 0) + (real === null ? odds.beta[cursor + odds.ageCuts.length + 1] ?? 0 : 0);
+    ageB = ageB_;
+    cursor += odds.ageCuts.length + 2;
+  }
   if (active.has('growth')) {
     const up = (p.change_7d ?? 0) > 0, down = (p.change_7d ?? 0) < 0;
     growthB = (up ? odds.beta[cursor] ?? 0 : 0) + (down ? odds.beta[cursor + 1] ?? 0 : 0);

@@ -19,6 +19,8 @@ const ABOVE_N = ROWS.length - EARLY_N;
 const WL_RANKED = ROWS.filter((r) => WATCH.has(r.slug)).length;
 const WL_EARLY = ROWS.filter((r) => WATCH.has(r.slug) && isEarly(r)).length;
 const floorM = (FLOOR / 1e6).toFixed(2);
+/* ranked at or above the floor but absent from the 40-name watchlist: the OFF-LIST rows */
+const OFF_N = ROWS.filter((r) => !isEarly(r) && !WATCH.has(r.slug)).length;
 const TABS = [['board', 'Board'], ['ledger', 'Ledger'], ['live', 'Live tokens'], ['model', 'Model']];
 
 /* ---------------- helpers ---------------- */
@@ -50,6 +52,7 @@ const clamp = (x) => Math.max(0, Math.min(100, x));
 const S = {
   view: 'board', slug: null, group: 'pre', q: '', cat: 'all', chain: 'all', tier: 'all',
   sort: 'rank', status: 'all', bucket: 'all', drop: F.drop_share * 100, hold: 30, minNet: -999,
+  floorOnly: false, subOnly: false, xopen: true,
 };
 
 function setKey(k, v) {
@@ -65,6 +68,7 @@ function setKey(k, v) {
   else if (k === 'bucket') S.bucket = v || 'all';
   else if (k === 'drop') S.drop = Math.min(30, Math.max(5, +v || 10));
   else if (k === 'hold') S.hold = Math.min(90, Math.max(30, +v || 30));
+  else if (k === 'floor') { S.floorOnly = v === 'only' || v === '1'; S.subOnly = v === 'early'; }
   else if (k === 'min') S.minNet = +v || 0;
 }
 function parseHash() {
@@ -88,6 +92,8 @@ function hash() {
   if (S.sort !== 'rank') p.push('sort=' + S.sort);
   if (S.drop !== F.drop_share * 100) p.push('drop=' + S.drop);
   if (S.hold !== 30) p.push('hold=' + S.hold);
+  if (S.floorOnly) p.push('floor=only');
+  if (S.subOnly) p.push('floor=early');
   if (S.minNet > -999) p.push('min=' + S.minNet);
   return '#' + p.join('&');
 }
@@ -171,6 +177,42 @@ function rangeStrip() {
     '<span>' + RG.refits + ' refits · median rank span <em>' + RG.median_rank_span + '</em> places · <em>' + RG.stable_pct.toFixed(1) + '%</em> within 5 · median band <em>' + RG.median_band_pct.toFixed(1) + '%</em></span>' +
     '</div>';
 }
+/* v14's proof strip and never-ranked bar, flattened into two rows so the board loses no ranks */
+const BUCKET_SHORT = {
+  'Bridge or canonical bridge': 'Bridge',
+  'Liquid staking or restaking receipt': 'Liquid staking',
+  'Exchange-operated chain': 'Exchange chain',
+  'Versioned duplicate': 'Versioned dup',
+  'Wrapped or staked derivative': 'Wrapped/staked',
+};
+function proofStrip() {
+  const n = ROWS.length, bits = [];
+  let exact = 0;
+  ROWS.forEach((r) => {
+    const v = Math.round(Math.exp(V.a + V.b * Math.log(r.tvl_usd + 1) + offOf(r).offset));
+    const o = r4(1 / (1 + Math.exp(-r.terms.logit)));
+    if (v === r.value_usd && o === r.odds && Math.round(v * r.odds) === r.implied_value_usd) exact += 1;
+  });
+  bits.push('<b>' + exact + '/' + n + '</b> rows recomputed here');
+  const by = ROWS.slice().sort((a, b) => a.rank - b.rank);
+  if (by.every((r, i) => r.rank === i + 1 && (i === 0 || r.implied_value_usd <= by[i - 1].implied_value_usd))) {
+    bits.push('ranks <b>1–' + n + '</b> in order, implied values never rise');
+  }
+  if (LED.entries.length === SUM.total && SUM.passed === SUM.checked) bits.push('ledger <b>' + LED.entries.length + '/' + SUM.total + '</b>');
+  if (WL_RANKED === D.watchlist.length) bits.push('watchlist <b>' + WL_RANKED + '/' + D.watchlist.length + '</b>');
+  if (O.placebo.verdict === 'rejected' && V.placebo.verdict === 'rejected') bits.push('placebos <b>rejected</b>');
+  bits.push('reliability slope <b>' + O.calibration.slope.toFixed(4) + '</b>');
+  const segs = [['r', SUM.ranked, 'ranked'], ['l', SUM.live, 'live-token'], ['s', SUM.setAside, 'set aside']];
+  return '<div class="proofbox"><div class="vline"><span class="vl-t">Proof</span>' +
+    bits.join('<span class="sep">·</span>') +
+    '<span class="vl-tail">nested 5-fold, same split as v8 · ' + O.names.length + ' odds columns · l2 ' + O.l2 + '</span></div>' +
+    '<div class="splitline"><div class="nbar">' + segs.map((s) =>
+      '<div class="ns ' + s[0] + '" style="width:' + (s[1] / SUM.total * 100).toFixed(2) + '%" title="' + s[2] + ': ' + s[1] + '"></div>').join('') + '</div>' +
+    '<div class="nlegend">' + segs.map((s) => '<span><i class="ns ' + s[0] + '"></i>' + s[2] + ' <b>' + s[1] + '</b></span>').join('') + '</div>' +
+    '<div class="nbuckets"><b>Never ranked · ' + SUM.setAside + '</b>' +
+    SUM.reasons.map((x) => '<span>' + esc(BUCKET_SHORT[x.reason] || x.reason) + ' <b>' + x.count + '</b></span>').join('') +
+    '</div></div></div>';
+}
 const SORT_PRE = {
   rank: (a, b) => a.rank - b.rank,
   name: (a, b) => a.name.localeCompare(b.name),
@@ -197,6 +239,8 @@ const LIVE_SORTS = [['rank', 'group rank'], ['implied', 'implied value'], ['tvl'
 function matchPre(r) {
   if (S.cat !== 'all' && (r.category || '') !== S.cat) return false;
   if (S.tier !== 'all' && r.farm_tier !== S.tier) return false;
+  if (S.floorOnly && isEarly(r)) return false;
+  if (S.subOnly && !isEarly(r)) return false;
   if (r.net_per_hour < S.minNet) return false;
   if (!S.q) return true;
   const q = S.q.toLowerCase();
@@ -239,6 +283,18 @@ function preRow(r) {
     '<td class="' + (r.net_per_hour >= F.hurdle_per_hour ? 'pos' : r.net_per_hour < 0 ? 'neg' : '') + '">$' + r.net_per_hour.toFixed(2) + '</td>' +
     '</tr>';
 }
+/* v13's expanded first row: rank 1 printed in full without leaving the board */
+function expandRow(r) {
+  const e = econ(r, S.drop, S.hold), t = r.terms;
+  const c = (k, v) => '<span class="xc"><em>' + k + '</em><b>' + v + '</b></span>';
+  return '<tr class="xrow"><td colspan="11"><div class="xline"><span class="xbadge">#' + r.rank + ' in full</span>' +
+    c('value', usd(r.value_usd)) + c('× odds', r.odds.toFixed(4)) + c('= implied', usd(r.implied_value_usd)) +
+    c('logit', t.logit.toFixed(4)) + c('TVL', usd(r.tvl_usd)) + c('7D', chg(r.change_7d)) +
+    c('gross', '$' + e.gross.toFixed(2)) + c('− gas', '−$' + e.fees.toFixed(2)) + c('− carry', '−$' + e.carry.toFixed(2)) +
+    c('net', '$' + e.net.toFixed(2)) + c('$ / hr', '$' + e.perHour.toFixed(2)) + tierTag(e.tier) +
+    '<a class="xmore" href="#view=detail&slug=' + esc(r.slug) + '">full detail →</a>' +
+    '<button class="xclose" id="xclose" title="collapse the expanded row">×</button></div></td></tr>';
+}
 function liveRow(r) {
   return '<tr data-slug="' + esc(r.slug) + '" tabindex="0">' +
     '<td class="rank">' + r.group_rank + '</td>' +
@@ -276,6 +332,13 @@ function boardTools() {
         '</div></div>' +
         '<div class="fld sl"><span>Drop share <b>' + S.drop + '%</b></span><input id="drop" type="range" min="5" max="30" step="2.5" value="' + S.drop + '"></div>' +
         '<div class="fld sl"><span>Hold <b>' + S.hold + 'd</b></span><input id="hold" type="range" min="30" max="90" step="15" value="' + S.hold + '"></div>') +
+    (S.group === 'pre'
+      ? '<div class="fld"><span>Floor</span><div class="seg">' +
+        '<button data-fl="all" class="' + (S.floorOnly || S.subOnly ? '' : 'on') + '">all ' + ROWS.length + '</button>' +
+        '<button data-fl="only" class="' + (S.floorOnly ? 'on' : '') + '">≥ $' + floorM + 'M · ' + ABOVE_N + '</button>' +
+        '<button data-fl="early" class="' + (S.subOnly ? 'on' : '') + '">EARLY · ' + (ROWS.length - ABOVE_N) + '</button>' +
+        '</div></div>'
+      : '') +
     '<div class="fld"><span>Sort</span><select id="sort">' + sorts.map((s) => opt(s[0], s[1], S.sort)).join('') + '</select></div>' +
     '<div class="btns"><button id="csv">CSV</button><button id="json">JSON</button></div>' +
     '</div>';
@@ -291,7 +354,10 @@ function liveHead() {
 function boardBody() {
   if (S.group === 'pre') {
     const rows = ROWS.filter(matchPre).sort(SORT_PRE[S.sort] || SORT_PRE.rank);
-    return { rows: rows.map(preRow).join(''), n: rows.length, total: ROWS.length };
+    return {
+      rows: rows.map((r, i) => preRow(r) + (S.xopen && i === 0 && r.rank === 1 ? expandRow(r) : '')).join(''),
+      n: rows.length, total: ROWS.length,
+    };
   }
   const rows = LIVE.filter(matchLive).sort(SORT_LIVE[S.sort] || SORT_LIVE.rank);
   return { rows: rows.map(liveRow).join(''), n: rows.length, total: LIVE.length };
@@ -316,22 +382,15 @@ function closestMarginals() {
 }
 /* the set-aside ledger, named, in the same place v10 put it: above the board table */
 function ledgerStrip() {
-  const short = {
-    'Bridge or canonical bridge': 'Bridge',
-    'Liquid staking or restaking receipt': 'Liquid staking',
-    'Exchange-operated chain': 'Exchange chain',
-    'Versioned duplicate': 'Versioned dup',
-    'Wrapped or staked derivative': 'Wrapped/staked',
-  };
   return '<div class="lstrip"><span class="leq"><b>' + SUM.total + '</b> = <b>' + SUM.ranked + '</b> ranked + <b>' +
     SUM.live + '</b> live-token + <b>' + SUM.setAside + '</b> set aside</span>' +
     '<span class="sep">·</span>' +
     '<span class="lcov" title="every watchlist name is on the ranked board; protocols under the $' + floorM + 'M floor are ranked in the EARLY tier">watchlist <b>' +
     WL_RANKED + '/' + D.watchlist.length + '</b> ranked, ' + (WL_EARLY ? WL_EARLY + ' below the floor' : 'all above the $' + floorM + 'M floor') +
     ' · <b>' + EARLY_N + '</b> EARLY rows below it, ranked not cut</span>' +
-    '<span class="sep">|</span>' +
-    SUM.reasons.map((x) => '<span class="lchip" title="' + esc(x.reason) + ': ' + x.count + ' protocols">' +
-      esc(short[x.reason] || x.reason) + ' <b>' + x.count + '</b></span>').join('') +
+    '<span class="lchip off" title="ranked protocols at or above the $' + floorM + 'M floor that are not on the ' + D.watchlist.length + '-name watchlist">OFF-LIST <b>' +
+    OFF_N + '</b> of <b>' + ABOVE_N + '</b> above floor</span>' +
+    /* the five set-aside reasons are named on the never-ranked bar directly below, not twice here */
     '<span class="sep">|</span><span class="lsum"><b>' + SUM.passed + '/' + SUM.checked + '</b> checks · <code>' +
     SUM.checksum.slice(0, 16) + '…</code></span></div>';
 }
@@ -342,6 +401,7 @@ function renderBoard() {
   return cardsRow() +
     '<div class="twocol mt">' + valueTerms() + oddsTerms() + '</div>' +
     '<div class="mt">' + rangeStrip() + '</div>' +
+    '<div class="mt">' + proofStrip() + '</div>' +
     boardTools() +
     (pre ? ledgerStrip() : '') +
     '<table class="board">' + (pre ? tableHead() : liveHead()) +
@@ -449,7 +509,11 @@ function farmPanel(r, e) {
   return '<div class="panel"><h3>Farm plan <span>' + F.step_count + '/' + F.step_count + ' costed · gas on ' + esc(chain) +
     ' · net $' + e.net.toFixed(2) + ' · $' + e.perHour.toFixed(2) + '/hr</span></h3>' +
     '<div class="farm two">' + r.farm_steps.map((s, i) => '<div class="st"><span class="i">' + (i + 1) + '</span><span>' + esc(s) +
-      ' <em>$' + e.gas[i].toFixed(2) + ' · ' + e.tx[i] + ' tx</em></span></div>').join('') + '</div></div>';
+      ' <em>$' + e.gas[i].toFixed(2) + ' · ' + e.tx[i] + ' tx</em></span></div>').join('') + '</div>' +
+    '<div class="farmnet"><span class="fn">gross <b>$' + e.gross.toFixed(2) + '</b></span>' +
+    '<span>− gas <b>$' + e.fees.toFixed(2) + '</b></span>' +
+    '<span>− carry <b>$' + e.carry.toFixed(2) + '</b> <em>' + F.carry_pct + '%/yr · ' + e.hours.toFixed(2) + ' h</em></span>' +
+    '<span>= net <b>$' + e.net.toFixed(2) + '</b></span><span>→ <b>$' + e.perHour.toFixed(2) + '/hr</b></span></div></div>';
 }
 function traceRows(r) {
   const t = r.terms, lnT = Math.log(r.tvl_usd + 1), off = offOf(r);
@@ -462,13 +526,13 @@ function traceRows(r) {
     row('value', 'exp(' + V.a.toFixed(4) + ' + ' + V.b.toFixed(4) + ' × ' + lnT.toFixed(4) + (off.offset ? ' + ' + off.offset.toFixed(4) : '') + ')', usd(r.value_usd), true),
     row('intercept', 'odds model, fitted', sgn(t.intercept)),
     row('TVL quintile ' + (t.tvl_bin + 1), 'fitted', sgn(t.tvl_b)),
-    row('days-no-token quartile ' + (t.age_bin + 1), 'fitted', sgn(t.age_b)),
+    row('days-no-token bin ' + (t.age_bin + 1) + ' of ' + (O.ageCuts.length + 1), 'quantile bin, fitted', sgn(t.age_b)),
   ];
   const b = [
-    row('7-day growth sign', 'fitted', sgn(t.growth_b)),
+    row('7-day growth sign', 'block rejected, not in the design', '—'),
     row('category · ' + esc(r.category || 'none'), 'fitted', sgn(t.cat_b)),
     row('chain membership', 'fitted', sgn(t.chain_b)),
-    row('logit', 'sum of the six odds terms', t.logit.toFixed(4), true),
+    row('logit', 'sum of the printed odds terms', t.logit.toFixed(4), true),
     row('odds', 'sigmoid(' + t.logit.toFixed(4) + ')', r.odds.toFixed(4)),
     row('implied value', usd(r.value_usd) + ' × ' + r.odds.toFixed(4), usd(r.implied_value_usd), true),
     row('rank', 'of ' + ROWS.length + ' pre-token rows', '#' + r.rank),
@@ -489,8 +553,10 @@ function sensPanel(r, e) {
     }).join('') + '</tr>').join('') + '</tbody></table>' +
     '<div class="cost"><span>Break-even at $5k <b>' + pct(e.be, 2) + '</b></span><span>at $10k <b>' + pct(e.be / 2, 2) + '</b></span>' +
     '<span>Gas <b>$' + e.fees.toFixed(2) + '</b></span><span>Carry <b>$' + e.carry.toFixed(2) + '</b></span></div>' +
-    '<div class="rule"><b>Exit trigger.</b> Day ' + holdFor(r, S.hold) + ' or ' + pct(e.be * 2, 2) + ' realised drop share (2× break-even), whichever comes first. ' +
-    '<b>KILL.</b> Within 24 hours if TVL falls ' + F.kill_tvl_drop_pct + '% below entry or the position is down ' + F.kill_drawdown_pct + '%, then revoke every approval.</div></div>';
+    '<div class="exit"><span class="xt">Exit · numeric triggers</span>' +
+    '<span>take profit at <b>' + pct(e.be * 2, 2) + '</b> realised drop share (2× break-even)</span>' +
+    '<span>or day <b>' + holdFor(r, S.hold) + '</b>, whichever comes first</span>' +
+    '<span>kill within <b>24 h</b> if TVL is −<b>' + F.kill_tvl_drop_pct + '%</b> from entry, or the position is −<b>' + F.kill_drawdown_pct + '%</b>; then revoke every approval</span></div></div>';
 }
 function breakEvenPanel(r, e) {
   const per = r.implied_value_usd * (F.ticket_usd / Math.max(1, r.tvl_usd));
@@ -509,15 +575,16 @@ function breakEvenPanel(r, e) {
     '<div class="rule">Below <b>' + pct(mid, 2) + '</b> the hours cost more than $' + F.marginal_per_hour + '/hr, so the row is <b>Skip</b>. ' +
     'At the ' + S.drop + '% drop share on the board it returns <b>$' + e.perHour.toFixed(2) + '/hr</b>, so it is <b>' + e.tier + '</b>.</div></div>';
 }
-/* four lines: the arithmetic, the walk check, the out-of-sample scores, the offset gaps */
+/* three lines: the arithmetic, the walk check with the offset gaps, the out-of-sample scores */
 function proof3(r) {
   return '<div class="proof"><ol>' +
     '<li><code>' + usd(r.value_usd) + ' × ' + r.odds.toFixed(4) + ' = ' + usd(r.implied_value_usd) + '</code> — implied value, which sets rank #' + r.rank + ' of ' + ROWS.length + '.</li>' +
-    '<li><code>walk check</code> ' + WK.rows + ' rows reconcile: max Δ value ' + WK.max_value_delta + ', Δ odds ' + WK.max_odds_delta + ', Δ implied ' + WK.max_implied_delta + '.</li>' +
-    '<li><code>odds</code> nested 5-fold Brier ' + O.cvBrier.toFixed(4) + ' against a ' + O.baseBrier.toFixed(4) + ' base, AUC ' + O.cvAuc.toFixed(4) +
-    ' · <code>value</code> two-fold RMSE ' + V.twoFoldRmse.toFixed(4) + ', walk-forward ' + V.wfRmse.toFixed(4) + '.</li>' +
-    '<li>Risk Curators: no priced comps — offset 0 for ' + V.dated.risk_curators + ' rows incl. rank 1–3. ' +
+    '<li><code>walk check</code> ' + WK.rows + ' rows reconcile: max Δ value ' + WK.max_value_delta + ', Δ odds ' + WK.max_odds_delta + ', Δ implied ' + WK.max_implied_delta +
+    ' · <code>offsets</code> no priced comps for Risk Curators — 0 for ' + V.dated.risk_curators + ' rows incl. rank 1–3, ' +
     V.dated.no_offset + '/' + ROWS.length + ' rows get no offset.</li>' +
+    '<li><code>odds</code> nested 5-fold Brier ' + O.cvBrier.toFixed(4) + ' against a ' + O.baseBrier.toFixed(4) + ' base, AUC ' + O.cvAuc.toFixed(4) +
+    ', reliability slope ' + O.calibration.slope.toFixed(4) +
+    ' · <code>value</code> two-fold RMSE ' + V.twoFoldRmse.toFixed(4) + ', walk-forward ' + V.wfRmse.toFixed(4) + '.</li>' +
     '</ol></div>';
 }
 function renderDetail() {
@@ -673,13 +740,19 @@ function oddsPanel() {
     kv('ridge grid tested', O.l2Grid.join(', ')) +
     kv('TVL cuts (ln)', O.tvlCuts.map((x) => x.toFixed(2)).join(', ')) +
     kv('age cuts (days)', O.ageCuts.join(', ')) +
+    kv('reliability slope / intercept', O.calibration.slope.toFixed(4) + ' / ' + O.calibration.intercept.toFixed(4)) +
+    kv('largest bin gap', O.calibration.max_gap.toFixed(3) + ' over ' + O.calibration.bins + ' bins') +
     '</tbody></table>' +
     '<h3 class="mt">Reliability <span>predicted → actual</span></h3>' +
     '<table class="grid"><thead><tr><th class="left">Bin</th><th>n</th><th>Predicted</th><th>Actual</th><th>Gap</th></tr></thead><tbody>' +
     O.reliability.map((b) => '<tr><td class="left">' + b.lo.toFixed(2) + '–' + b.hi.toFixed(2) + '</td><td>' + b.n + '</td><td>' + b.predicted.toFixed(3) +
       '</td><td>' + b.actual.toFixed(3) + '</td><td class="' + (Math.abs(b.actual - b.predicted) <= 0.05 ? 'keep' : '') + '">' +
       (b.actual - b.predicted >= 0 ? '+' : '') + (b.actual - b.predicted).toFixed(3) + '</td></tr>').join('') +
-    '</tbody></table><div class="note">' + esc(O.note) + '</div></div>';
+    '</tbody></table><div class="note">' + esc(O.note) + '</div>' +
+    '<div class="rule"><b>Calibration, tested.</b> ' + esc(O.calibration.platt.verdict) + ': a Platt map fitted on the training part of every outer fold scores Brier <b>' +
+    O.calibration.platt.brier.toFixed(4) + '</b> against <b>' + O.cvBrier.toFixed(4) + '</b> for the shipped sigmoid on the identical held-out rows (Δ ' +
+    sgn(O.calibration.platt.deltaBrier) + '), AUC ' + O.calibration.platt.auc.toFixed(4) + '. Reliability slope <b>' + O.calibration.slope.toFixed(4) +
+    '</b> (intercept ' + O.calibration.intercept.toFixed(4) + ') is the n-weighted fit of observed on predicted over the ' + O.calibration.bins + ' bins above.</div></div>';
 }
 function oddsAdmissionPanel() {
   return '<div class="panel"><h3>Odds admission <span>5-fold Brier + two-fold RMSE, in order</span></h3>' +
@@ -688,7 +761,10 @@ function oddsAdmissionPanel() {
       '</td><td>' + (a.verdict === 'reference' ? '—' : (a.deltaBrier >= 0 ? '+' : '') + a.deltaBrier.toFixed(4)) + '</td><td>' + a.rmse.toFixed(4) +
       '</td><td>' + (a.verdict === 'reference' ? '—' : (a.deltaRmse >= 0 ? '+' : '') + a.deltaRmse.toFixed(4)) + '</td><td>' + verdictTag(a.verdict) + '</td></tr>').join('') +
     '</tbody></table>' +
-    '<div class="note">Same rule as the value model: a block must lower both errors by ' + O.placebo.bar + '. TVL quintiles are the reference; age, growth sign, category and chain membership were admitted in that order; chain count and the placebo were refused.</div>' +
+    '<div class="note">Same rule as the value model: a block must lower both errors by ' + O.placebo.bar + '. ' +
+    esc(O.admission[0].term) + ' is the reference; ' +
+    O.admission.filter((a) => a.verdict === 'admitted').map((a) => esc(a.term)).join(', ') + ' were admitted in that order; ' +
+    O.admission.filter((a) => a.verdict === 'rejected').map((a) => esc(a.term)).join(', ') + ' were refused.</div>' +
     '<div class="rule"><b>Placebo rejected.</b> Δ Brier ' + (O.placebo.deltaBrier >= 0 ? '+' : '') + O.placebo.deltaBrier.toFixed(4) + ' and Δ RMSE ' +
     (O.placebo.deltaRmse >= 0 ? '+' : '') + O.placebo.deltaRmse.toFixed(4) + ' against the ' + O.placebo.bar + ' bar.</div>' +
     '<div class="rule"><b>Hedge re-test.</b> ' + esc(O.hedge.verdict) + ': the TVL-quintile-only blend was scored on the identical nested 5-fold split, λ ' +
@@ -770,6 +846,9 @@ function wire() {
   wireRows(app);
   app.querySelectorAll('[data-g]').forEach((b) => b.addEventListener('click', () => go({ group: b.getAttribute('data-g'), sort: 'rank', tier: 'all', status: 'all' })));
   app.querySelectorAll('[data-tier]').forEach((b) => b.addEventListener('click', () => go({ tier: b.getAttribute('data-tier') })));
+  app.querySelectorAll('[data-fl]').forEach((b) => b.addEventListener('click', () => go({ floor: b.getAttribute('data-fl') })));
+  const xc = document.getElementById('xclose');
+  if (xc) xc.addEventListener('click', (e) => { e.stopPropagation(); S.xopen = false; paint(); });
   app.querySelectorAll('[data-st]').forEach((b) => b.addEventListener('click', () => go({ status: b.getAttribute('data-st') })));
   app.querySelectorAll('[data-bucket]').forEach((b) => b.addEventListener('click', () => go({ bucket: b.getAttribute('data-bucket') })));
   const q = document.getElementById('q');
