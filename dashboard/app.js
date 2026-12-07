@@ -11,6 +11,14 @@ const SPOT = `node -e "global.window={};require('./out/data.js');const D=window.
 const WATCH = new Set(D.watchlist);
 const ROWS = D.rows;
 const LIVE = D.live.slice().sort((a, b) => a.group_rank - b.group_rank);
+/* the $50M admission floor and the EARLY tier it creates — counted from the rows, never typed in */
+const FLOOR = D.floor_usd;
+const isEarly = (r) => r.tvl_usd < FLOOR;
+const EARLY_N = ROWS.filter(isEarly).length;
+const ABOVE_N = ROWS.length - EARLY_N;
+const WL_RANKED = ROWS.filter((r) => WATCH.has(r.slug)).length;
+const WL_EARLY = ROWS.filter((r) => WATCH.has(r.slug) && isEarly(r)).length;
+const floorM = (FLOOR / 1e6).toFixed(2);
 const TABS = [['board', 'Board'], ['ledger', 'Ledger'], ['live', 'Live tokens'], ['model', 'Model']];
 
 /* ---------------- helpers ---------------- */
@@ -217,7 +225,9 @@ function rangeBar(r) {
 function preRow(r) {
   return '<tr data-slug="' + esc(r.slug) + '" tabindex="0">' +
     '<td class="rank">' + r.rank + '</td>' +
-    '<td class="left"><span class="name">' + esc(r.name) + (WATCH.has(r.slug) ? ' <span class="tier t-mid">watch</span>' : '') + '<small>' + esc(r.slug) + '</small></span></td>' +
+    '<td class="left"><span class="name">' + esc(r.name) + (WATCH.has(r.slug) ? ' <span class="tier t-mid">watch</span>' : '') +
+    (isEarly(r) ? ' <span class="tier t-early" title="TVL under the $' + floorM + 'M floor — ranked in the EARLY tier, not cut">EARLY</span>' : '') +
+    '<small>' + esc(r.slug) + '</small></span></td>' +
     '<td class="left cat">' + esc(r.category || '—') + '</td>' +
     '<td>' + usd(r.tvl_usd) + '</td>' +
     '<td class="' + chgCls(r.change_7d) + '">' + chg(r.change_7d) + '</td>' +
@@ -315,6 +325,10 @@ function ledgerStrip() {
   };
   return '<div class="lstrip"><span class="leq"><b>' + SUM.total + '</b> = <b>' + SUM.ranked + '</b> ranked + <b>' +
     SUM.live + '</b> live-token + <b>' + SUM.setAside + '</b> set aside</span>' +
+    '<span class="sep">·</span>' +
+    '<span class="lcov" title="every watchlist name is on the ranked board; protocols under the $' + floorM + 'M floor are ranked in the EARLY tier">watchlist <b>' +
+    WL_RANKED + '/' + D.watchlist.length + '</b> ranked, ' + (WL_EARLY ? WL_EARLY + ' below the floor' : 'all above the $' + floorM + 'M floor') +
+    ' · <b>' + EARLY_N + '</b> EARLY rows below it, ranked not cut</span>' +
     '<span class="sep">|</span>' +
     SUM.reasons.map((x) => '<span class="lchip" title="' + esc(x.reason) + ': ' + x.count + ' protocols">' +
       esc(short[x.reason] || x.reason) + ' <b>' + x.count + '</b></span>').join('') +
@@ -344,7 +358,8 @@ function detailHead(r, e) {
   return '<div class="detail-head"><a class="back" href="#view=board">← board</a>' +
     '<div class="rank-badge">#' + r.rank + '</div>' +
     '<div><h2>' + esc(r.name) + '</h2><p>' + esc(r.category || 'uncategorised') + ' · ' + esc(r.chains.join(', ')) +
-    ' · TVL ' + usd(r.tvl_usd) + ' · 7D ' + chg(r.change_7d) + ' · ' + (r.age_days == null ? 'age unknown' : r.age_days + ' days without a token') + '</p></div>' +
+    ' · TVL ' + usd(r.tvl_usd) + (isEarly(r) ? ' (under the $' + floorM + 'M floor — EARLY tier)' : '') +
+    ' · 7D ' + chg(r.change_7d) + ' · ' + (r.age_days == null ? 'age unknown' : r.age_days + ' days without a token') + '</p></div>' +
     '<div class="facts"><div><b>' + usd(r.value_usd) + '</b><span>value</span></div>' +
     '<div><b>' + usd(r.implied_value_usd) + '</b><span>implied</span></div>' +
     '<div class="odds"><b>ODDS ' + r.odds.toFixed(4) + '</b><span>p(already traded)</span></div>' +
@@ -738,6 +753,8 @@ function paint() {
     : S.view === 'detail' ? renderDetail()
     : renderBoard();
   document.getElementById('foot-left').textContent = 'Token Radar · ' + D.model_version + ' · ' + D.source.split(' ')[0] + ' · ' + SUM.passed + '/' + SUM.checked + ' ledger checks · checksum ' + SUM.checksum.slice(0, 24) + '…';
+  document.getElementById('foot-floor').textContent = 'Floor $' + floorM + 'M TVL at snapshot — ' + ABOVE_N + ' of the ' + ROWS.length +
+    ' ranked protocols sit at or above it; the ' + EARLY_N + ' below it are ranked as the EARLY tier, not cut.';
   app.scrollTop = 0;
   wire();
 }
