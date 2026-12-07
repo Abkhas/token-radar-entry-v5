@@ -162,7 +162,7 @@ function valueTerms() {
 function oddsTerms() {
   const row = (a) => '<tr' + (a.verdict === 'reference' ? ' class="ref"' : '') + '><td>' + esc(a.term) + '</td><td>' + a.k +
     '</td><td>' + (a.verdict === 'reference' ? '—' : sgn(a.deltaBrier)) + '</td><td>' + verdictTag(a.verdict) + '</td></tr>';
-  return '<div class="panel"><h3>Odds terms <span>p(traded) = sigmoid(θ · x) · 5-fold Brier, one block at a time</span></h3>' +
+  return '<div class="panel"><h3>Odds terms <span>p(token already live) = sigmoid(θ · x) · 5-fold Brier, one block at a time</span></h3>' +
     '<table class="terms"><thead><tr><th>Block</th><th>k</th><th>Δ Brier</th><th>Verdict</th></tr></thead><tbody>' +
     O.admission.map(row).join('') + '</tbody></table></div>';
 }
@@ -422,7 +422,7 @@ function detailHead(r, e) {
     ' · 7D ' + chg(r.change_7d) + ' · ' + (r.age_days == null ? 'age unknown' : r.age_days + ' days without a token') + '</p></div>' +
     '<div class="facts"><div><b>' + usd(r.value_usd) + '</b><span>value</span></div>' +
     '<div><b>' + usd(r.implied_value_usd) + '</b><span>implied</span></div>' +
-    '<div class="odds"><b>ODDS ' + r.odds.toFixed(4) + '</b><span>p(already traded)</span></div>' +
+    '<div class="odds"><b>ODDS ' + r.odds.toFixed(4) + '</b><span>p(token already live)</span></div>' +
     '<div><b>$' + e.perHour.toFixed(2) + '</b><span>net $/hr</span></div>' +
     '<div><b>' + e.tier + '</b><span>verdict</span></div></div></div>';
 }
@@ -543,16 +543,21 @@ function tracePanel(r) {
   return '<div class="panel"><h3>Worked trace <span>snapshot → rank, every printed term</span></h3>' + traceRows(r) + '</div>';
 }
 function sensPanel(r, e) {
-  const drops = [5, 10, 15, 20, 30], deps = [2500, 5000, 10000, 20000];
-  const net = (d, dep) => r2(r.implied_value_usd * (d / 100) * (dep / Math.max(1, r.tvl_usd)) - e.fees - e.carry);
-  return '<div class="panel"><h3>Sensitivity <span>net $ after gas and carry, by drop share and ticket</span></h3>' +
+  const drops = [10, 20, 30, 40, 50], deps = [2500, 5000, 10000, 20000];
+  const hurdle = F.hurdle_per_hour * e.hours;
+  const spent = e.fees + e.carry + hurdle;
+  const unit = (dep) => r.implied_value_usd * (dep / Math.max(1, r.tvl_usd));
+  const net = (d, dep) => r2(unit(dep) * (d / 100) - spent);
+  const money = (v) => (v < 0 ? '−$' + Math.abs(v).toFixed(2) : '$' + v.toFixed(2));
+  return '<div class="panel"><h3>Sensitivity <span>net $ after gas, T-bill carry and the $' + F.hurdle_per_hour + '/hr hurdle</span></h3>' +
     '<table class="grid sens"><thead><tr><th class="left">Drop share</th>' + deps.map((d) => '<th>$' + (d / 1000) + 'k</th>').join('') + '</tr></thead><tbody>' +
     drops.map((d) => '<tr><td class="left">' + d + '%</td>' + deps.map((dep) => {
       const v = net(d, dep);
-      return '<td class="' + (v > 0 ? 'keep' : '') + '">$' + v.toFixed(2) + '</td>';
+      return '<td class="' + (v > 0 ? 'keep' : '') + '">' + money(v) + '</td>';
     }).join('') + '</tr>').join('') + '</tbody></table>' +
-    '<div class="cost"><span>Break-even at $5k <b>' + pct(e.be, 2) + '</b></span><span>at $10k <b>' + pct(e.be / 2, 2) + '</b></span>' +
-    '<span>Gas <b>$' + e.fees.toFixed(2) + '</b></span><span>Carry <b>$' + e.carry.toFixed(2) + '</b></span></div>' +
+    '<div class="cost"><span>Break-even at $5k <b>' + pct(spent / unit(5000), 2) + '</b></span><span>at $10k <b>' + pct(spent / unit(10000), 2) + '</b></span>' +
+    '<span>Gas <b>$' + e.fees.toFixed(2) + '</b></span><span>Carry <b>$' + e.carry.toFixed(2) + '</b></span>' +
+    '<span>Hurdle <b>$' + hurdle.toFixed(2) + '</b> <em>' + e.hours.toFixed(2) + ' h</em></span></div>' +
     '<div class="exit"><span class="xt">Exit · numeric triggers</span>' +
     '<span>take profit at <b>' + pct(e.be * 2, 2) + '</b> realised drop share (2× break-even)</span>' +
     '<span>or day <b>' + holdFor(r, S.hold) + '</b>, whichever comes first</span>' +
@@ -565,7 +570,7 @@ function breakEvenPanel(r, e) {
   const row = (k, v, tag) => '<tr><td class="left">' + k + '</td><td>' + pct(v, 2) + '</td><td>' + (tag || '') + '</td></tr>';
   return '<div class="panel"><h3>Break-even <span>the drop share that pays</span></h3>' +
     '<div class="be-hero"><b>' + pct(now, 2) + '</b><span>drop share for $' + F.hurdle_per_hour + '/hr</span></div>' +
-    '<div class="note-box">1% of TVL dropped is worth <b>$' + per.toFixed(2) + '</b> gross on a $' + F.ticket_usd.toLocaleString('en-US') +
+    '<div class="note-box">100% drop share is worth <b>$' + per.toFixed(2) + '</b> gross on a $' + F.ticket_usd.toLocaleString('en-US') +
     ' ticket. Gas <b>$' + e.fees.toFixed(2) + '</b>, T-bill carry <b>$' + e.carry.toFixed(2) + '</b> (' + F.carry_pct + '% over ' + e.hours.toFixed(2) + ' hours).</div>' +
     '<table class="grid mt"><thead><tr><th class="left">Cost recovered</th><th>Drop share</th><th>Verdict</th></tr></thead><tbody>' +
     row('gas only', gas) + row('gas + carry', all) +
@@ -730,7 +735,7 @@ function oddsPanel() {
   const kv = (k, v) => '<tr><td class="left">' + k + '</td><td>' + v + '</td></tr>';
   return '<div class="panel"><h3>Odds model <span>logistic, binned snapshot features</span></h3>' +
     '<table class="grid"><tbody>' +
-    kv('label', 'protocol already has a traded token') +
+    kv('label', 'p(token already live) · 0 for pre-token rows') +
     kv('base rate', (O.baseRate * 100).toFixed(2) + '%') +
     kv('base Brier', O.baseBrier.toFixed(4)) +
     kv('in-sample Brier / AUC', O.inBrier.toFixed(4) + ' / ' + O.inAuc.toFixed(4)) +
