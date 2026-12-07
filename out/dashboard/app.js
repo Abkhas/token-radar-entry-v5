@@ -447,25 +447,60 @@ function detailHead(r, e) {
     '<div><b>' + pct(be, 2) + '</b><span>break-even</span></div>' +
     '<div><b>' + tierLabel(e.tier) + '</b><span>verdict</span></div></div></div>';
 }
-/* HOW THE FIGURE IS MADE — the six arithmetic steps that produce the value figure */
+/* HOW THE FIGURE IS MADE — snapshot TVL → value → odds → implied, every printed term in the order it is applied,
+   each with the running figure beside it. Nothing here is typed in: every cell is computed from this row. */
 function figurePanel(r) {
   const lnT = Math.log(r.tvl_usd + 1), off = offOf(r);
+  const ex = V.offsets_excluded.filter((o) => o.category === r.category)[0];
   const t1 = V.b * lnT, t2 = V.a + t1, tot = t2 + off.offset, val = Math.exp(tot);
-  const row = (k, term, v, run, tot2) => '<tr' + (tot2 ? ' class="tot"' : '') + '><td class="k">' + k + '</td><td class="term">' + term +
-    '</td><td class="r v">' + v + '</td><td class="r v">' + run + '</td></tr>';
-  return '<div class="panel"><h3>How the figure is made <span>six steps, printed terms</span></h3>' +
-    '<table class="steps"><thead><tr><th>Step</th><th>Term</th><th class="r">Value</th><th class="r">Running</th></tr></thead><tbody>' +
-    row('1', 'TVL, raw snapshot figure', usd(r.tvl_usd), '—') +
-    row('2', 'ln(TVL + 1)', lnT.toFixed(4), lnT.toFixed(4)) +
-    row('3', '× b', V.b.toFixed(4) + ' × ' + lnT.toFixed(4), t1.toFixed(4), false) +
-    row('4', '+ a', V.a.toFixed(4), t2.toFixed(4)) +
-    row('5', '+ offset[' + esc(r.category || 'none') + ']', off.n ? 'n ' + off.n + ' ≥ ' + V.offset_rule.min_n + ' · shrunk ×' + off.multiple.toFixed(3) : 'n ' + off.n + ' &lt; ' + V.offset_rule.min_n + ' · offset 0', sgn(off.offset), tot.toFixed(4)) +
-    row('6', 'exp(·)', 'exp(' + tot.toFixed(4) + ')', usd(val), true) +
-    '</tbody></table>' +
+  const t = r.terms, imp = usd(r.implied_value_usd), vNow = usd(r.value_usd);
+  const oddsAt = (l) => r4(1 / (1 + Math.exp(-l))).toFixed(4);
+  const cells = (k, term, read, run, out, cls) => '<tr' + (cls ? ' class="' + cls + '"' : '') + '><td class="k">' + k +
+    '</td><td class="term">' + term + '</td><td class="read">' + read + '</td><td class="r v">' + run + '</td><td class="r v">' + out + '</td></tr>';
+  const offsetRead = ex ? 'n ' + ex.n + ' &lt; min_n ' + V.offset_rule.min_n + ' — not applied (shrunk ' + sgn(ex.offset) + ')'
+    : off.n ? 'n ' + off.n + ' · shrunk ×' + off.multiple.toFixed(3) : 'no category offset — 0';
+  /* the six value terms, after the three arithmetic steps that build ln value */
+  const vrows = [
+    cells('1', 'TVL, snapshot', 'raw figure, no transform', usd(r.tvl_usd), '—'),
+    cells('2', 'ln(TVL + 1)', 'ln(' + r.tvl_usd.toLocaleString('en-US') + ' + 1)', lnT.toFixed(4) + ' log', '—'),
+    cells('3', '× b', V.b.toFixed(4) + ' × ' + lnT.toFixed(4), t1.toFixed(4) + ' log', '—'),
+    cells('4', '+ a', V.a.toFixed(4), t2.toFixed(4) + ' log', '—'),
+    cells('5', 'offset[' + esc(r.category || 'none') + ']', offsetRead, tot.toFixed(4) + ' log', '—'),
+    cells('6', 'exp(·)', 'e^' + tot.toFixed(4), vNow, imp, 'tot'),
+    cells('7', '+ 7-day growth', 'not applied — rejected on both folds', vNow, imp),
+    cells('8', '+ ln age', 'not applied — rejected on both folds', vNow, imp),
+    cells('9', '+ chain count', 'not applied — rejected on both folds', vNow, imp),
+    cells('', 'placebo', 'not applied — rejected on both folds', vNow, imp),
+  ].join('');
+  /* the five kept odds blocks, each applied to the running logit, then the two rejected ones */
+  const blocks = [
+    ['TVL quintile ' + (t.tvl_bin + 1), 'one-hot · 5 bins on ln(TVL + 1)', t.tvl_b],
+    ['age quartile ' + (t.age_bin + 1), 'one-hot · 4 bins, unknown age at 365d', t.age_b],
+    ['7-day growth ' + (r.change_7d == null ? 'unknown' : r.change_7d < 0 ? 'down' : 'up'), 'dummy · ' + chg(r.change_7d) + ' over 7 days', t.growth_b],
+    ['category · ' + (r.category || 'none'), 'one-hot · 28 categories with 4+ rows', t.cat_b],
+    ['chain membership', 'one-hot · ' + r.chains.join(', '), t.chain_b],
+  ];
+  let run = t.intercept;
+  const orows = [cells('0', 'intercept', 'fitted on ' + V.n + ' dated priced rows', sgn(t.intercept), oddsAt(run))].concat(
+    blocks.map((b, i) => {
+      run += b[2];
+      return cells(String(i + 1), b[0], b[1], sgn(b[2]), oddsAt(run));
+    }),
+    O.admission.filter((a) => a.verdict === 'rejected').slice().sort((a, b) => b.deltaBrier - a.deltaBrier).map((a) =>
+      cells('', a.term, 'Δ Brier ' + sgn(a.deltaBrier) + ' — not applied', run.toFixed(4), oddsAt(run))),
+    [cells('', 'odds', 'sigmoid(' + run.toFixed(4) + ') — the header figure', run.toFixed(4) + ' log', r.odds.toFixed(4), 'tot')]
+  ).join('');
+  return '<div class="panel walkp"><h3>How the figure is made <span>snapshot TVL → value → odds → implied · every printed term, in order</span></h3>' +
+    '<h4>Value</h4>' +
+    '<table class="steps calc"><thead><tr><th>Step</th><th>Term</th><th>Reading</th><th class="r">Running</th><th class="r">Implied</th></tr></thead><tbody>' +
+    vrows + '</tbody></table>' +
     testedNote() +
-    '<div class="note">' + (off.n ? 'Offset admitted: ' + off.n + ' dated priced protocols, shrunk by n / (n + κ), κ ' + V.offset_rule.kappa + '.'
-      : 'No offset: ' + esc(r.category || 'this category') + ' has ' + off.n + ' dated priced protocols against a min_n of ' + V.offset_rule.min_n + ', so the term is 0.')
-    + ' The odds are a separate model, traced below.</div></div>';
+    '<h4>Odds</h4>' +
+    '<table class="steps calc"><thead><tr><th>Block</th><th>Term</th><th>Reading</th><th class="r">Running logit</th><th class="r">Odds</th></tr></thead><tbody>' +
+    orows + '</tbody></table>' +
+    '<div class="calc-eq"><span>value <b>' + usd(r.value_usd) + '</b></span><i>×</i><span>odds <b>' + r.odds.toFixed(4) +
+    '</b></span><i>=</i><span>implied <b>' + usd(r.implied_value_usd) + '</b></span><em>rank #' + r.rank + ' of ' + ROWS.length +
+    ' · the three figures the header prints</em></div></div>';
 }
 /* the rejected blocks, scored on the same dated sample and both folds */
 function testedNote() {
@@ -648,11 +683,14 @@ function renderDetail() {
   const r = ROWS.filter((x) => x.slug === S.slug)[0] || ROWS[0];
   const e = econ(r, S.drop, S.hold);
   return detailHead(r, e) +
+    '<div class="drow w">' + figurePanel(r) +
+      '<div class="stack">' + valueTerms() + oddsTerms() + '</div>' +
+    '</div>' +
     '<div class="drow f">' + farmPanel(r, e) + '</div>' +
     '<div class="drow c">' + sensPanel(r, e) + breakEvenPanel(r, e) + triggerPanel(r, e) + '</div>' +
     '<div class="mt">' + proof3(r) + '</div>' +
-    '<div class="drow a">' + figurePanel(r) + peersPanel(r) + '</div>' +
-    '<div class="drow b">' + tracePanel(r) + curvePanel(r) + '</div>';
+    '<div class="drow a">' + peersPanel(r) + curvePanel(r) + '</div>' +
+    '<div class="drow f">' + tracePanel(r) + '</div>';
 }
 
 /* ---------------- ledger ---------------- */
