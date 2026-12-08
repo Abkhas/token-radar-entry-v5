@@ -119,7 +119,10 @@ function econ(r, drop, hold) {
   tx[5] = weeks;
   const fees = r2(gas.reduce((a, b) => a + b, 0));
   const hours = r4((F.setup_minutes + F.weekly_minutes * weeks) / 60);
-  const unit = r.implied_value_usd * (drop / 100) * (S.cap / Math.max(1, r.tvl_usd));
+  /* the ticket's slice of the pool is diluted over the deeper of its TVL and the $50M admission
+     floor, exactly as lib/model.ts farmPlan does — below the floor the pool is priced as $50M deep */
+  const denom = Math.max(1, FLOOR, r.tvl_usd);
+  const unit = r.implied_value_usd * (drop / 100) * (S.cap / denom);
   const gross = r2(unit);
   const carry = r2(S.cap * F.carry_pct / 100 * (hours / 8760));
   const net = gross - fees - carry;
@@ -127,13 +130,13 @@ function econ(r, drop, hold) {
   const be = unit > 0 ? r6(fees / (unit / (drop / 100))) : 1;
   const tier = perHour >= F.hurdle_per_hour ? 'Farm now' : perHour >= F.marginal_per_hour ? 'Marginal' : 'Skip';
   /* the same row on the double ticket: gross and carry scale, gas does not */
-  const unit10 = r.implied_value_usd * (drop / 100) * (2 * S.cap / Math.max(1, r.tvl_usd));
+  const unit10 = r.implied_value_usd * (drop / 100) * (2 * S.cap / denom);
   const carry10 = 2 * S.cap * F.carry_pct / 100 * (hours / 8760);
   const net10 = r2(unit10 - fees - carry10), perHour10 = r2(net10 / hours);
   return { weeks, tx, gas, fees, hours, unit, gross, carry, net, perHour, be, tier, net10, perHour10 };
 }
 /* one ticket's 1% of this protocol's TVL, and the drop share that pays a rate per hands-on hour */
-const perDrop = (r) => r.implied_value_usd * (S.cap / Math.max(1, r.tvl_usd));
+const perDrop = (r) => r.implied_value_usd * (S.cap / Math.max(1, FLOOR, r.tvl_usd));
 const beAt = (r, e, rate) => (perDrop(r) > 0 ? (e.fees + e.carry + rate * e.hours) / perDrop(r) : 1);
 /* one live pricing per row, at the sliders' current drop / hold / cap: the board filters, sorts and
    counts on this, never on the static farm_tier / net_per_hour baked in at the defaults */
@@ -268,7 +271,7 @@ function preRow(x, open) {
 function expandRow(r) {
   const e = econ(r, S.drop, S.hold);
   /* same break-even the panel prints: gas, carry and the $25/hr hurdle over one ticket's 1% of TVL */
-  const per = r.implied_value_usd * (S.cap / Math.max(1, r.tvl_usd));
+  const per = r.implied_value_usd * (S.cap / Math.max(1, FLOOR, r.tvl_usd));
   const be = per > 0 ? (e.fees + e.carry + F.hurdle_per_hour * e.hours) / per : 1;
   const cell = (k, v, sub) => '<div class="xc"><span>' + k + '</span><b>' + v + '</b>' + (sub ? '<i>' + sub + '</i>' : '') + '</div>';
   return '<tr class="xrow"><td colspan="11"><div class="xpanel">' +
@@ -502,18 +505,25 @@ function figValuePanel(r) {
   const cells = calcCell;
   const offsetRead = ex ? 'n ' + ex.n + ' &lt; min_n ' + V.offset_rule.min_n + ' — not applied (shrunk ' + sgn(ex.offset) + ')'
     : off.n ? 'n ' + off.n + ' · shrunk ×' + off.multiple.toFixed(3) : 'no category offset — 0';
+  /* the admission table behind every rejected step: two deltas, printed so a reader can see the size of the refusal */
+  const admDelta = (name) => {
+    const a = V.admission.filter((x) => x.term === name)[0];
+    return a ? 'Δ2-fold ' + (a.deltaRmse >= 0 ? '+' : '') + a.deltaRmse.toFixed(4) + ' · Δwalk-fwd ' + (a.deltaWf >= 0 ? '+' : '') + a.deltaWf.toFixed(4) : '—';
+  };
+  const looRead = r.loo_miss ? 'this row held out ×' + Math.exp(Math.abs(Math.log(1 + r.loo_miss))).toFixed(2) + (r.loo_miss > 0 ? ' over' : ' under')
+    : 'no priced cap — nothing to hold out';
   /* the six value terms, after the three arithmetic steps that build ln value */
   const vrows = [
     cells('1', 'TVL, snapshot', 'raw figure, no transform', usd(r.tvl_usd), '—'),
-    cells('2', 'ln(TVL + 1)', 'ln(' + r.tvl_usd.toLocaleString('en-US') + ' + 1)', lnT.toFixed(4) + ' log', '—'),
-    cells('3', '× b', V.b.toFixed(4) + ' × ' + lnT.toFixed(4), t1.toFixed(4) + ' log', '—'),
+    cells('2', 'ln(TVL + 1)', 'ln(' + r.tvl_usd.toLocaleString('en-US') + ' + 1) · n ' + V.n + ' dated rows', lnT.toFixed(4) + ' log', '—'),
+    cells('3', '× b', V.b.toFixed(4) + ' ± ' + V.bootstrap.b_sd.toFixed(4) + ' × ' + lnT.toFixed(4), t1.toFixed(4) + ' log', '—'),
     cells('4', '+ a', V.a.toFixed(4), t2.toFixed(4) + ' log', '—'),
     cells('5', 'offset[' + esc(r.category || 'none') + ']', offsetRead, tot.toFixed(4) + ' log', '—'),
-    cells('6', 'exp(·)', 'e^' + tot.toFixed(4), vNow, imp, 'tot'),
-    cells('7', '+ 7-day growth', 'not applied here — rejected on both folds; live in the odds model', vNow, imp),
-    cells('8', '+ ln age', 'not applied here — rejected on both folds; live in the odds model', vNow, imp),
-    cells('9', '+ chain count', 'not applied — rejected on both folds', vNow, imp),
-    cells('', 'placebo', 'not applied — rejected on both folds', vNow, imp),
+    cells('6', 'exp(·)', 'e^' + tot.toFixed(4) + ' · ' + looRead, vNow, imp, 'tot'),
+    cells('7', '+ 7-day growth', 'not applied — rejected on both folds; live in the odds model. ' + admDelta('7-day growth (linear)'), vNow, imp),
+    cells('8', '+ ln age', 'not applied — rejected on both folds; live in the odds model. ' + admDelta('ln age'), vNow, imp),
+    cells('9', '+ chain count', 'not applied — rejected on both folds. ' + admDelta('chain count'), vNow, imp),
+    cells('', 'placebo', 'not applied — rejected on both folds. ' + admDelta('placebo'), vNow, imp),
   ].join('');
   return '<div class="panel walkp"><h3>How the figure is made <span>snapshot TVL → value, term by term</span></h3>' +
     '<table class="steps calc"><thead><tr><th>Step</th><th>Term</th><th>Reading</th><th class="r">Running</th><th class="r">Implied</th></tr></thead><tbody>' +
@@ -535,19 +545,24 @@ function figOddsPanel(r) {
   /* every kept odds block, each applied to the running logit in term order, then the rejected ones —
      the twelve terms below sum to the fitted logit, so the table can be checked by hand */
   const onList = WATCH.has(r.slug);
+  /* each kept block carries the cross-validated Brier improvement it was admitted on, so the step has a number */
+  const ev = (name) => {
+    const a = O.admission.filter((x) => x.term === name)[0];
+    return a ? ' · Δ Brier ' + (a.deltaBrier >= 0 ? '+' : '−') + Math.abs(a.deltaBrier).toFixed(4) + ' (k ' + a.k + ')' : '';
+  };
   const blocks = [
-    ['TVL quintile ' + (t.tvl_bin + 1), 'one-hot · 5 bins on ln(TVL + 1)', t.tvl_b],
-    [onList ? 'watchlist · member' : 'watchlist · off-list', onList ? 'on the ' + D.watchlist.length + '-name list' : 'not on the ' + D.watchlist.length + '-name list', t.watch_b],
-    ...(r.age_days == null ? [['days-no-token: UNKNOWN', 'no listing date — the undated flag, fitted', t.undated_b]] : []),
+    ['TVL quintile ' + (t.tvl_bin + 1), 'one-hot · 5 bins on ln(TVL + 1)' + ev('TVL quintile'), t.tvl_b],
+    [onList ? 'watchlist · member' : 'watchlist · off-list', (onList ? 'on the ' + D.watchlist.length + '-name list' : 'not on the ' + D.watchlist.length + '-name list') + ev('watchlist membership'), t.watch_b],
+    ...(r.age_days == null ? [['days-no-token: UNKNOWN', 'no listing date — the undated flag, fitted' + ev('undated flag'), t.undated_b]] : []),
     [r.age_days == null ? 'age bin · unknown' : 'age quartile ' + (t.age_bin + 1),
-      r.age_days == null ? 'fitted at the unknown-age bin, no imputed age' : 'one-hot · 4 bins, unknown age at 365d', t.age_b],
+      (r.age_days == null ? 'fitted at the unknown-age bin, no imputed age' : 'one-hot · 4 bins, unknown age at 365d') + ev('days-no-token quartile'), t.age_b],
     ['7-day growth · ' + growthPos(r),
       'two columns · ' + chg(r.change_7d) + ' ' + (ROWS.filter((x) => x.category === r.category).length < 2
         ? '— no category median for a single-row category, flag 0 by construction'
-        : 'vs category median ' + chg((O.pct.growth || {})[r.category || ''] || 0)), t.growth_b],
-    ['category · ' + (r.category || 'none'), 'one-hot · 28 categories with 4+ rows', t.cat_b],
-    ['chain membership', 'one-hot · ' + r.chains.join(', '), t.chain_b],
-    ['percentile block', 'chain + category + age percentiles, kept together', t.chain_pct_b + t.cat_pct_b + t.age_pct_b],
+        : 'vs category median ' + chg((O.pct.growth || {})[r.category || ''] || 0)) + ev('7-day growth (category-relative)'), t.growth_b],
+    ['category · ' + (r.category || 'none'), 'one-hot · 28 categories with 4+ rows' + ev('category'), t.cat_b],
+    ['chain membership', 'one-hot · ' + r.chains.join(', ') + ev('chain membership'), t.chain_b],
+    ['percentile block', 'chain + category + age percentiles, kept together' + ev('TVL percentile'), t.chain_pct_b + t.cat_pct_b + t.age_pct_b],
   ];
   let run = t.intercept;
   const orows = [cells('0', 'intercept', 'fitted on ' + V.n + ' dated priced rows', sgn(t.intercept), oddsAt(run))].concat(
@@ -647,29 +662,32 @@ function curvePanel(r) {
   const midY = (T + H - B) / 2;
   /* x is the cap the curve implies for a row's TVL, y is the cap that actually trades: one log span for
      both axes, so a dot on the identity line is a protocol priced exactly at the curve */
-  const px = D.priced.filter((p) => p.mcap_usd > 0 && p.tvl_usd > 0)
-    .map((p) => ({ p, m: modelValue(p.tvl_usd, p.category), y: p.mcap_usd }))
-    .filter((d) => d.m > 0);
+  const px = D.priced.filter((p) => p.mcap_usd > 0 && p.tvl_usd > 0);
   const lx = (v) => Math.log(Math.max(1, v));
-  const xs = px.map((d) => lx(d.m)).concat([lx(r.value_usd)]);
-  const ys = px.map((d) => lx(d.y)).concat([lx(r.value_usd)]);
-  const lo = Math.min.apply(null, xs.concat(ys)) - 0.25, hi = Math.max.apply(null, xs.concat(ys)) + 0.25;
-  const X = (v) => L + (lx(v) - lo) / (hi - lo) * (W - L - R);
-  const Y = (v) => H - B - (lx(v) - lo) / (hi - lo) * (H - T - B);
+  /* x is TVL as recorded, y is the cap that actually trades — the curve is the fit read at that TVL,
+     and the shaded envelope is the same P25–P75 walk-forward factor applied there */
+  const xs = px.map((d) => lx(d.tvl_usd)).concat([lx(r.tvl_usd)]);
+  const ys = px.map((d) => lx(d.mcap_usd)).concat([lx(r.implied_value_usd)]);
+  const xlo = Math.min.apply(null, xs) - 0.3, xhi = Math.max.apply(null, xs) + 0.3;
+  const ylo = Math.min.apply(null, ys) - 0.3, yhi = Math.max.apply(null, ys) + 0.3;
+  const X = (v) => L + (lx(v) - xlo) / (xhi - xlo) * (W - L - R);
+  const Y = (v) => H - B - (lx(v) - ylo) / (yhi - ylo) * (H - T - B);
+  const cy = (v) => V.a + V.b * Math.log(v + 1);
   /* decade labels, shortened to fit the narrow panel: $100k · $1M · $10M and so on */
   const lb = (v) => (v >= 1e9 ? '$' + v / 1e9 + 'B' : v >= 1e6 ? '$' + v / 1e6 + 'M' : v >= 1e3 ? '$' + v / 1e3 + 'k' : '$' + v);
-  const ticks = [1e5, 1e6, 1e7, 1e8, 1e9, 1e10].filter((t) => lx(t) > lo && lx(t) < hi);
-  const yticks = [1e5, 1e6, 1e7, 1e8, 1e9, 1e10].filter((t) => lx(t) > lo && lx(t) < hi);
-  const identity = '<line x1="' + L + '" y1="' + (H - B) + '" x2="' + (W - R) + '" y2="' + T + '" stroke="#8C3B1E" stroke-width="1.4"/>';
-  /* walk-forward P25–P75 residual band around the identity line: y = factor × x, both edges drawn in log space */
-  const v1 = Math.exp(lo), v2 = Math.exp(hi);
-  const band = '<polygon points="' + X(v1).toFixed(1) + ',' + Y(V.factors.p25 * v1).toFixed(1) + ' ' +
-    X(v2).toFixed(1) + ',' + Y(V.factors.p25 * v2).toFixed(1) + ' ' +
-    X(v2).toFixed(1) + ',' + Y(V.factors.p75 * v2).toFixed(1) + ' ' +
-    X(v1).toFixed(1) + ',' + Y(V.factors.p75 * v1).toFixed(1) + '" fill="#8C3B1E" opacity=".09"/>' +
+  const ticks = [1e5, 1e6, 1e7, 1e8, 1e9, 1e10].filter((t) => lx(t) > xlo && lx(t) < xhi);
+  const yticks = [1e5, 1e6, 1e7, 1e8, 1e9, 1e10].filter((t) => lx(t) > ylo && lx(t) < yhi);
+  /* the fit, sampled across the panel, and the P25–P75 envelope around it in log space */
+  const span = [];
+  for (let i = 0; i <= 48; i++) span.push(Math.exp(xlo + (xhi - xlo) * i / 48));
+  const poly = (f, rev) => span.map((v) => X(v).toFixed(1) + ',' + Y(Math.exp(cy(v) + f)).toFixed(1)).join(' ');
+  const identity = '<polyline points="' + poly(0) + '" fill="none" stroke="#8C3B1E" stroke-width="1.4"/>';
+  const band = '<polygon points="' + span.map((v) => X(v).toFixed(1) + ',' + Y(Math.exp(cy(v) + Math.log(V.factors.p25))).toFixed(1)).join(' ') + ' ' +
+    span.slice().reverse().map((v) => X(v).toFixed(1) + ',' + Y(Math.exp(cy(v) + Math.log(V.factors.p75))).toFixed(1)).join(' ') +
+    '" fill="#8C3B1E" opacity=".09"/>' +
     '<text x="' + (W - R - 2) + '" y="' + (T + 11) + '" text-anchor="end" font-size="10" fill="#8C3B1E" stroke="#FAF6EF" stroke-width="3" paint-order="stroke">P25–P75 ×' +
     V.factors.p25.toFixed(2) + '–×' + V.factors.p75.toFixed(2) + '</text>';
-  return '<div class="panel"><h3>Size curve <span>x = implied cap, y = cap that trades · ' + px.length + ' priced rows</span></h3>' +
+  return '<div class="panel"><h3>Size curve <span>x = TVL, y = cap that trades · ' + px.length + ' priced rows</span></h3>' +
     '<svg class="curve" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="market cap against TVL">' +
     yticks.map((t) => '<line x1="' + L + '" y1="' + Y(t).toFixed(1) + '" x2="' + (W - R) + '" y2="' + Y(t).toFixed(1) + '" stroke="#E1D7C3" stroke-width=".8"/>' +
       '<text x="' + (L - 6) + '" y="' + (Y(t) + 4).toFixed(1) + '" text-anchor="end" font-size="11" fill="#7A6E5C">' + lb(t) + '</text>').join('') +
@@ -678,15 +696,15 @@ function curvePanel(r) {
     '<line x1="' + L + '" y1="' + (H - B) + '" x2="' + (W - R) + '" y2="' + (H - B) + '" stroke="#CDBFA4" stroke-width="1"/>' +
     '<line x1="' + L + '" y1="' + T + '" x2="' + L + '" y2="' + (H - B) + '" stroke="#CDBFA4" stroke-width="1"/>' +
     band +
-    px.map((d) => '<circle cx="' + X(d.m).toFixed(1) + '" cy="' + Y(d.y).toFixed(1) + '" r="2.1" fill="#7A6E5C" opacity=".8"/>').join('') +
+    px.map((d) => '<circle cx="' + X(d.tvl_usd).toFixed(1) + '" cy="' + Y(d.mcap_usd).toFixed(1) + '" r="2.1" fill="#7A6E5C" opacity=".8"/>').join('') +
     identity +
-    '<line x1="' + X(r.value_usd).toFixed(1) + '" y1="' + Y(r.value_usd).toFixed(1) + '" x2="' + X(r.value_usd).toFixed(1) + '" y2="' + (H - B) + '" stroke="#8C3B1E" stroke-width=".9" stroke-dasharray="2 2"/>' +
-    '<circle cx="' + X(r.value_usd).toFixed(1) + '" cy="' + Y(r.value_usd).toFixed(1) + '" r="4.4" fill="none" stroke="#1B1A17" stroke-width="1.3"/>' +
-    '<text x="' + (X(r.value_usd) + 8).toFixed(1) + '" y="' + (Y(r.value_usd) - 7).toFixed(1) + '" font-size="11" fill="#1B1A17" stroke="#FAF6EF" stroke-width="3" paint-order="stroke">' + esc(r.slug) + '</text>' +
-    '<text x="' + ((L + W - R) / 2).toFixed(1) + '" y="' + (H - 4) + '" text-anchor="middle" font-size="11" fill="#7A6E5C">implied cap</text>' +
+    '<line x1="' + X(r.tvl_usd).toFixed(1) + '" y1="' + Y(r.implied_value_usd).toFixed(1) + '" x2="' + X(r.tvl_usd).toFixed(1) + '" y2="' + (H - B) + '" stroke="#8C3B1E" stroke-width=".9" stroke-dasharray="2 2"/>' +
+    '<circle cx="' + X(r.tvl_usd).toFixed(1) + '" cy="' + Y(r.implied_value_usd).toFixed(1) + '" r="4.4" fill="none" stroke="#1B1A17" stroke-width="1.3"/>' +
+    '<text x="' + Math.min(W - R - 4, X(r.tvl_usd) + 8).toFixed(1) + '" y="' + (Y(r.implied_value_usd) - 7).toFixed(1) + '" text-anchor="' + (X(r.tvl_usd) > W - 150 ? 'end' : 'start') + '" font-size="11" fill="#1B1A17" stroke="#FAF6EF" stroke-width="3" paint-order="stroke">' + esc(r.slug) + ' · implied</text>' +
+    '<text x="' + ((L + W - R) / 2).toFixed(1) + '" y="' + (H - 4) + '" text-anchor="middle" font-size="11" fill="#7A6E5C">TVL</text>' +
     '<text x="12" y="' + midY.toFixed(1) + '" text-anchor="middle" font-size="11" fill="#7A6E5C" transform="rotate(-90 12 ' + midY.toFixed(1) + ')">cap that trades</text>' +
     '</svg>' +
-    '<div class="note">Oxblood line: priced exactly at the curve; the shaded band is the walk-forward P25–P75 residual envelope. Ring: ' + esc(r.slug) + ' plots on the line at ' + usd(r.value_usd) + ' — the curve value, no cap yet. Dots above it trade at a premium to the curve; the far ones are bridges.</div></div>';
+    '<div class="note">Oxblood line: the fitted curve read at each TVL; the shaded band is the walk-forward P25–P75 residual envelope around it. Ring: ' + esc(r.slug) + ' at TVL ' + usd(r.tvl_usd) + ', implied ' + usd(r.implied_value_usd) + ' — a launch row, plotted where the curve values it because it has no cap yet. Dots above the line trade at a premium to the curve.</div></div>';
 }
 /* the odds model read off its own out-of-fold predictions: Brier, AUC and the row count behind them */
 function scoreStrip() {
@@ -721,7 +739,7 @@ function farmPanel(r, e) {
     '<td class="c">$' + gas.toFixed(2) + '</td><td class="t">' + e.hours.toFixed(2) + ' h</td><td class="x">' + tx + '</td></tr>' +
     '</tbody></table>' +
     '<div class="farmnet">' +
-    '<div><span>gross · ' + S.drop + '% drop, $' + S.cap.toLocaleString('en-US') + ' ticket</span><b>$' + e.gross.toFixed(2) + '</b></div>' +
+    '<div><span>gross · ' + S.drop + '% drop ÷ max(TVL, $' + floorM + 'M floor)</span><b>$' + e.gross.toFixed(2) + '</b></div>' +
     '<div class="neg"><span>gas · ' + tx + ' tx over ' + steps.length + ' steps</span><b>−$' + e.fees.toFixed(2) + '</b></div>' +
     '<div class="neg"><span>T-bill carry · ' + F.carry_pct + '% a year × ' + e.hours.toFixed(2) + ' h</span><b>−$' + e.carry.toFixed(2) + '</b></div>' +
     '<div class="tot"><span>net after carry</span><b>$' + e.net.toFixed(2) + '</b></div>' +
@@ -783,7 +801,7 @@ function sensPanel(r, e) {
   const deps = [2500, 5000, 10000, 20000];
   const be = beAt(r, e, F.hurdle_per_hour), bePct = r2(be * 100);
   const drops = [5, 10, 20, 30, 40, 60].concat(r6(be * 100)).sort((a, b) => a - b).filter((d, i, a) => a.indexOf(d) === i);
-  const net = (d, dep) => r2(r.implied_value_usd * (d / 100) * (dep / Math.max(1, r.tvl_usd)) - e.fees - e.carry - F.hurdle_per_hour * e.hours);
+  const net = (d, dep) => r2(r.implied_value_usd * (d / 100) * (dep / Math.max(1, FLOOR, r.tvl_usd)) - e.fees - e.carry - F.hurdle_per_hour * e.hours);
   const zero = (d) => Math.abs(d - bePct) < 0.005;
   return '<div class="panel"><h3>Sensitivity <span>net $ after gas, T-bill carry and the $' + F.hurdle_per_hour + '/hr hurdle</span></h3>' +
     '<table class="grid sens"><thead><tr><th class="left">Drop share</th>' + deps.map((d) => '<th>$' + (d / 1000) + 'k</th>').join('') + '</tr></thead><tbody>' +
@@ -831,7 +849,7 @@ function triggerPanel(r, e) {
     'At the ' + S.drop + '% drop share on the board it returns <b>$' + e.perHour.toFixed(2) + '/hr</b>, so it is <b>' + tierLabel(e.tier) + '</b>.</div></div>';
 }
 function breakEvenPanel(r, e) {
-  const per = r.implied_value_usd * (S.cap / Math.max(1, r.tvl_usd));
+  const per = r.implied_value_usd * (S.cap / Math.max(1, FLOOR, r.tvl_usd));
   const be = (extra) => (per > 0 ? (e.fees + extra) / per : 1);
   const gas = be(0), all = be(e.carry), now = be(e.carry + F.hurdle_per_hour * e.hours);
   const row = (k, v, tag) => '<tr><td class="left">' + k + '</td><td>' + pct(v, 2) + '</td><td>' + (v > 1 ? '<b>impossible</b> — a drop share above 100% cannot pay this' : (tag || '')) + '</td></tr>';
@@ -936,8 +954,22 @@ function renderLive() {
 }
 
 /* ---------------- model ---------------- */
+/* one row of the miss table: fold a list of log misses into median / RMSE / p90 as multiplicative factors */
+function missRow(label, n, lnMisses) {
+  const a = lnMisses.map((x) => Math.abs(x)).sort((x, y) => x - y);
+  const pick = (q) => a[Math.min(a.length - 1, Math.round(q * (a.length - 1)))];
+  const rmse = Math.sqrt(a.reduce((s, x) => s + x * x, 0) / a.length);
+  return '<tr><td class="left">' + label + '</td><td>' + n + '</td><td>×' + Math.exp(pick(0.5)).toFixed(2) +
+    '</td><td>×' + Math.exp(rmse).toFixed(2) + '</td><td>×' + Math.exp(pick(0.9)).toFixed(2) + '</td></tr>';
+}
 function valuePanel() {
   const kv = (k, v) => '<tr><td class="left">' + k + '</td><td>' + v + '</td></tr>';
+  /* the same held-out population, scored three ways: the shipped walk-forward estimates, a leave-one-out
+     refit per priced row, and the dumbest baseline there is — every row predicted at the median cap */
+  const looMiss = V.loo.map((l) => Math.log(1 + l.miss));
+  const caps = D.priced.map((p) => Math.log(p.mcap_usd)).sort((a, b) => a - b);
+  const flatAt = caps.length % 2 ? caps[(caps.length - 1) / 2] : (caps[caps.length / 2 - 1] + caps[caps.length / 2]) / 2;
+  const flatMiss = caps.map((c) => c - flatAt);
   return '<div class="panel"><h3>Value model <span>OLS in log space</span></h3>' +
     '<table class="grid"><tbody>' +
     kv('form', 'ln(mcap) = a + b · ln(TVL + 1) + offset[category]') +
@@ -969,10 +1001,13 @@ function valuePanel() {
     ['p10', 'p25', 'p50', 'p75', 'p90'].map((p) => '<tr><td class="left">' + p + '</td><td>' + V.residuals[p].toFixed(4) + '</td><td>×' + V.factors[p].toFixed(4) + '</td></tr>').join('') +
     '</tbody></table>' +
     '<div class="note">Each refit fits its band on its own training residuals and is then scored on its held-out residuals; the fractions are pooled. Measured ' + V.coverage.walkForward.band50.toFixed(1) + ' / ' + V.coverage.walkForward.band80.toFixed(1) + '% (n ' + V.coverage.walkForward.n + ' held-out rows) against a stated 50 / 80 — printed as measured, not rounded up.</div>' +
-    '<h3 class="mt">Measured miss <span>out of sample</span></h3>' +
-    '<table class="grid"><tbody>' +
-    kv('median factor', '×' + V.miss.median.toFixed(2)) + kv('RMSE factor', '×' + V.miss.rmse.toFixed(2)) + kv('p90 factor', '×' + V.miss.p90.toFixed(2)) +
-    '</tbody></table><div class="note">' + esc(V.note) + '</div></div>';
+    '<h3 class="mt">Measured miss <span>three forms, one held-out population</span></h3>' +
+    '<table class="grid"><thead><tr><th class="left">Estimator</th><th>n</th><th>Median</th><th>RMSE</th><th>p90</th></tr></thead><tbody>' +
+    '<tr><td class="left">walk-forward</td><td>' + V.coverage.walkForward.n + '</td><td>×' + V.miss.median.toFixed(2) +
+    '</td><td>×' + V.miss.rmse.toFixed(2) + '</td><td>×' + V.miss.p90.toFixed(2) + '</td></tr>' +
+    missRow('leave-one-out', looMiss.length, looMiss) +
+    missRow('flat baseline · median cap', flatMiss.length, flatMiss) +
+    '</tbody></table><div class="note">Walk-forward re-fits the curve on every date and scores only rows it has not seen; leave-one-out re-fits without one priced row and predicts that row; the flat baseline predicts the median priced cap for every protocol and fits nothing. ' + esc(V.note) + '</div></div>';
 }
 function valueAdmissionPanel() {
   return '<div class="panel"><h3>Value admission <span>two-fold RMSE + walk-forward RMSE, in order</span></h3>' +

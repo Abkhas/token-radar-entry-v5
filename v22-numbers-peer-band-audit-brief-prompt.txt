@@ -1,0 +1,48 @@
+# Token Radar v22 — numbers + peer/band audit brief (base v21 main c9bcc9e)
+
+**Bounty:** token-radar-01 ($1,325, top 10 paid, 1st $1,000). **Hard submit limit:** Sun 13 Dec 2026 17:00 WIB. **Close:** Mon 14 Dec 17:00 WIB. **Final:** Tue 15 Dec 05:10 WIB.
+**Builder:** FB1, Jerouter deepseek-unrestricted. **Base:** main `c9bcc9e` (v21). Do NOT checkout v20 `a2a9420` or any other commit/branch.
+**Do NOT submit from the PC.** v22 is the last numbers push before the gate.
+
+## Goal
+v21 lost leg 2 on numbers (Brier 0.1730, AUC 0.8179) and on the surface the judge could not check: who the nearest priced peers are and how honest the implied-value band is. Close the gap in both directions without breaking a single v21 win.
+
+## Targets
+- Brier 0.1730 → **≤ 0.163**, AUC 0.8179 → **≥ 0.842**, same folds.
+- Never regress below Brier ≤ 0.1730 / AUC ≥ 0.8179 while testing. Report both folds for every candidate.
+- **Dual-fold admission bar:** a term is admitted only if it improves BOTH folds by ≥ 0.001. Print every term tried, admitted and rejected, with both-fold Brier and AUC deltas.
+
+## Lever A — odds model (numbers)
+1. Off-list indicator term.
+2. Dated-only fit (fit on rows with a recorded token date only, report the population change).
+3. Continuous growth, and growth bins.
+4. Chain-membership term (retest).
+5. Value-half recompute on a priced comp set: Risk Curators, κ = 20, and a robust Huber(log10) fit against OLS(ln).
+6. **No silent refit:** board, `data.js` and the dossier move together; report the new hashes for all three.
+
+## Lever B — peer and band audit surface (judge-visible)
+All of it computed from our own snapshot and fitted model; nothing hardcoded.
+7. **Range-honesty panel:** the implied-value band against what actually landed.
+8. **Masthead median miss in three forms** (v21: ×2.93 / ×6.74 / ×25.94).
+9. **Nearest priced peers table** for the open row.
+10. **Size-curve scatter**: TVL vs cap, P25–P75 band, comps plotted, the open row labelled launch/implied.
+11. An **evidence number on every step** of "HOW THE FIGURE IS MADE" (n, b ± b_sd, per-row factor, admit delta). The tested-not-used footer stays.
+
+## Preserve every v21 win
+- C2 letter stays closed: growth and age rejected in the value model, live in the odds model — do not reopen it.
+- Signals panel, sensitivity grid, kill rule, honest cross-fit header, cream serif palette, value form `ln(cap) = 9.6570 + 0.3649·ln(TVL+1) + offset[category]`.
+- **Shot 2 keeps Defi Saver at #2 with the `UNKNOWN` badge and its note.** No admitted term may demote it.
+- Shot 3 keeps its filtered-board shape.
+
+## Secondary
+12. Per-chain gas including Binance/Hyperliquid at $0.30.
+13. Fees = Σ plan TX × cheapest-chain gas; the `$50M` drop floor in the denominator, printed as `implied × share × plan / max(TVL, 50M)`.
+14. Surface bootstrap rank ranges.
+
+## Budgets and finish
+15. Dossier text cap 65,536 bytes; judge sees only the screenshots plus the dossier's dashboard source.
+16. `main.ts` embeds repo-root `screenshots/*.png`; rebuild root + `dashboard/screenshots/` + `out/screenshots/` byte-identical, and the embedded hashes must match.
+17. Three shots at 1440×900, each ≤ 350 KB; detail type must not shrink; verify by eye.
+18. Deterministic build: 198 rows, ranks 1..N, non-increasing implied, watchlist 40/40 covered, farm steps 3–12 strings of 20–600 characters.
+19. Finish: rebuild `out/`; dossier rebuilt twice byte-identical; FRESH kit **FULL clone** (not depth-1) with kit check 0 failed; run-gate two `nobody` `env -i` clean-room builds byte-identical; commit on `main`; short report (commit, Brier/AUC both folds + walk-forward, admission table, Lever B panels, shot sizes, dossier size, kit score, run-gate, next step).
+20. Bundle with `--prompt-file v22-numbers-peer-band-audit-brief-prompt.txt` and the fresh kit; report bundle size + sha256 + bundles-branch commit. Do NOT submit.
