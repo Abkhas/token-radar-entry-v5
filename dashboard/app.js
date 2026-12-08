@@ -6,7 +6,7 @@ const D = window.RADAR, F = D.farm, V = D.evidence.value, O = D.evidence.odds,
   WK = D.evidence.walk, RG = D.evidence.range, LED = D.ledger, SUM = LED.summary;
 
 /* printed verbatim in the dossier: reproduces one board row from out/data.js alone */
-const SPOT = `node -e "global.window={};require('./out/data.js');const D=window.RADAR,V=D.evidence.value,r=D.rows.find(x=>x.slug==='usdd'),t=r.terms,o=(V.offsets.find(x=>x.category===r.category)||{offset:0}).offset;const v=Math.round(Math.exp(V.a+V.b*Math.log(r.tvl_usd+1)+o)),s=(t.intercept+t.tvl_b+t.watch_b+t.undated_b+t.age_b+t.growth_b+t.cat_b+t.chain_b+t.chain_pct_b+t.cat_pct_b+t.age_pct_b+t.placebo_b).toFixed(4);console.log(r.slug,'lnTVL',Math.log(r.tvl_usd+1).toFixed(4),'offset',o,'value',v,'terms',s,'logit',t.logit,'odds',r.odds,'implied',r.implied_value_usd,'recheck',Math.round(v*r.odds),'rank',r.rank)"`;
+const SPOT = `node -e "global.window={};require('./out/data.js');const D=window.RADAR,V=D.evidence.value,r=D.rows.find(x=>x.slug==='usdd'),t=r.terms,o=(V.offsets.find(x=>x.category===r.category)||{offset:0}).offset;const v=Math.round(Math.exp(V.a+V.b*Math.log(r.tvl_usd+1)+o)),s=(t.intercept+t.tvl_b+t.watch_b+t.undated_b+t.age_b+t.growth_b+t.cat_b+t.chain_b+t.chain_pct_b+t.cat_pct_b+t.age_pct_b+t.watch_ln_b+t.placebo_b).toFixed(4);console.log(r.slug,'lnTVL',Math.log(r.tvl_usd+1).toFixed(4),'offset',o,'value',v,'terms',s,'logit',t.logit,'odds',r.odds,'implied',r.implied_value_usd,'recheck',Math.round(v*r.odds),'rank',r.rank)"`;
 
 const WATCH = new Set(D.watchlist);
 const ROWS = D.rows;
@@ -558,7 +558,7 @@ function figOddsPanel(r) {
   const oddsAt = (l) => r4(1 / (1 + Math.exp(-l))).toFixed(4);
   const cells = calcCell;
   /* every kept odds block, each applied to the running logit in term order, then the rejected ones —
-     the twelve terms below sum to the fitted logit, so the table can be checked by hand */
+     the thirteen terms below sum to the fitted logit, so the table can be checked by hand */
   const onList = WATCH.has(r.slug);
   /* each kept block carries the cross-validated Brier improvement it was admitted on, so the step has a number */
   const ev = (name) => {
@@ -578,6 +578,7 @@ function figOddsPanel(r) {
     ['category · ' + (r.category || 'none'), 'one-hot · 28 categories with 4+ rows' + ev('category'), t.cat_b],
     ['chain membership', 'one-hot · ' + r.chains.join(', ') + ev('chain membership'), t.chain_b],
     ['percentile block', 'chain + category + age percentiles, kept together' + ev('TVL percentile'), t.chain_pct_b + t.cat_pct_b + t.age_pct_b],
+    ['watchlist × ln TVL', 'one column · the watch dummy bends with size' + ev('watchlist × ln TVL'), t.watch_ln_b],
   ];
   let run = t.intercept;
   const orows = [cells('0', 'intercept', 'fitted on ' + V.n + ' dated priced rows', sgn(t.intercept), oddsAt(run))].concat(
@@ -642,7 +643,7 @@ function signalPanel(r) {
       '<div class="sigv"><b>' + x[4] + '</b><span>' + x[5] + '</span></div>' +
       '<div class="sigb">' + bar(x[6]) + '<b>' + sgn(x[6]) + '</b></div></div>').join('') +
     '<div class="note">Bars share one log scale and the three contributions add to ' + sgn(sum) +
-    '; the value intercept and category offset, the odds intercept, watchlist, category and chain one-hots, chain count and placebo add ' + sgn(rest) +
+    '; the value intercept and category offset, the odds intercept, watchlist and its ln TVL slope, category and chain one-hots, chain count and placebo add ' + sgn(rest) +
     ', and the total is ln ' + usd(r.implied_value_usd) + ' = ' + Math.log(r.implied_value_usd).toFixed(4) + '. ' +
     'Growth and age price the odds only — both missed the value model\'s dual-fold bar, and the value table above prints each as tested, not used.</div></div>';
 }
@@ -780,7 +781,7 @@ function traceRows(r) {
   const adm = (k) => { const a = O.admission.filter((x) => x.term === k)[0]; return a ? (a.verdict === 'admitted' ? 'admitted, Brier Δ ' + a.deltaBrier.toFixed(4) : a.verdict === 'reference' ? 'reference block, carries the intercept' : 'tested, not used') : 'fitted term'; };
   const ageN = ROWS.filter((x) => x.terms.age_bin === t.age_bin && x.age_days != null).length;
   const undatedN = ROWS.filter((x) => x.age_days == null).length;
-  const sumOdds = t.intercept + t.tvl_b + t.watch_b + t.undated_b + t.age_b + t.growth_b + t.cat_b + t.chain_b + t.chain_pct_b + t.cat_pct_b + t.age_pct_b + t.placebo_b;
+  const sumOdds = t.intercept + t.tvl_b + t.watch_b + t.undated_b + t.age_b + t.growth_b + t.cat_b + t.chain_b + t.chain_pct_b + t.cat_pct_b + t.age_pct_b + t.watch_ln_b + t.placebo_b;
   const cut = t.age_bin >= 0 && O.ageCuts.length ? O.ageCuts[Math.min(t.age_bin, O.ageCuts.length - 1)] : null;
   const pct = t.chain_pct_b + t.cat_pct_b + t.age_pct_b;
   const a = [
@@ -791,6 +792,7 @@ function traceRows(r) {
     row('intercept', 'odds model, fitted', sgn(t.intercept), 'nested 5-fold, ridge ' + O.l2),
     row('TVL quintile ' + (t.tvl_bin + 1), 'fitted', sgn(t.tvl_b), 'cut ln ' + (O.tvlCuts[Math.min(t.tvl_bin, O.tvlCuts.length - 1)] || 0).toFixed(2) + ' · ' + adm('TVL quintile')),
     row('watchlist membership', WATCH.has(r.slug) ? 'on the ' + D.watchlist.length + '-name list' : 'off-list', sgn(t.watch_b), adm('watchlist membership')),
+    row('watchlist × ln TVL', 'one column · level shift plus size slope', sgn(t.watch_ln_b), adm('watchlist × ln TVL')),
     r.age_days == null ? row('undated flag', 'no listing date in the snapshot', sgn(t.undated_b), 'tested and kept · n ' + undatedN + ' undated rows priced') : '',
     r.age_days == null ? row('days-no-token: UNKNOWN', 'priced at the unknown-age bin, no imputation', sgn(t.age_b), 'age bin ' + t.age_bin + ' · fitted term') :
       row('days-no-token quartile ' + (t.age_bin + 1), 'fitted', sgn(t.age_b), 'cut ' + (cut == null ? '—' : cut + ' d') + ' · n ' + ageN + ' peers'),
@@ -801,7 +803,7 @@ function traceRows(r) {
     row('category · ' + esc(r.category || 'none'), 'fitted', sgn(t.cat_b), 'fitted category, ' + ROWS.filter((x) => x.category === r.category).length + ' board rows'),
     row('chain membership', 'fitted', sgn(t.chain_b), 'chain ' + esc((r.chains || []).join(' · ') || 'none') + ' · ' + adm('chain membership')),
     row('TVL percentile', 'chain + category + age columns, summed', sgn(pct), 'admitted on both folds · ' + sgn(t.chain_pct_b) + ' / ' + sgn(t.cat_pct_b) + ' / ' + sgn(t.age_pct_b)),
-    row('logit', 'sum of the twelve terms above', sumOdds.toFixed(4), 'fitted logit ' + t.logit.toFixed(4) + (Math.abs(sumOdds - t.logit) > 1e-9 ? ' · residual ' + (sumOdds - t.logit).toExponential(1) : ' · closes exactly'), true),
+    row('logit', 'sum of the thirteen terms above', sumOdds.toFixed(4), 'fitted logit ' + t.logit.toFixed(4) + (Math.abs(sumOdds - t.logit) > 1e-9 ? ' · residual ' + (sumOdds - t.logit).toExponential(1) : ' · closes exactly'), true),
     row('launch odds (×)', 'sigmoid(' + t.logit.toFixed(4) + ')', r.odds.toFixed(4), 'sigmoid, 4 dp'),
     row('implied value', usd(r.value_usd) + ' × ' + r.odds.toFixed(4), usd(r.implied_value_usd), 'product, rounded', true),
     row('rank', 'of ' + ROWS.length + ' pre-token rows', '#' + r.rank, 'bootstrap range ' + r.rank_p10 + '–' + r.rank_p90),
@@ -810,11 +812,14 @@ function traceRows(r) {
 }
 function tracePanel(r) {
   return '<div class="panel"><h3>Worked trace <span>snapshot → rank, every printed term and its evidence</span></h3>' + traceRows(r) +
-    '<div class="note">Tested, not used: growth bins, chain count, continuous growth, dated-only refit, κ/λ = 20 shrinkage, the Risk-Curators offset, Platt and isotonic recalibration — each failed the dual-fold bar (both Brier and two-fold RMSE ≥ 0.001 better). The shipped logit carries thirteen fitted columns in the twelve terms printed above — intercept, TVL bin, watchlist, undated flag, age bin, the two growth columns, category, chain, three percentiles and the placebo column — and nothing else.</div></div>';
+    '<div class="note">Tested, not used: growth bins, chain count, continuous growth, dated-only refit, κ/λ = 20 shrinkage, the Risk-Curators offset, Platt and isotonic recalibration — each failed the dual-fold bar (both Brier and two-fold RMSE ≥ 0.001 better). The shipped logit carries fourteen fitted columns in the thirteen terms printed above — intercept, TVL bin, watchlist, the watchlist × ln TVL slope, undated flag, age bin, the two growth columns, category, chain, three percentiles and the placebo column — and nothing else.</div></div>';
 }
 function sensPanel(r, e) {
   const deps = [2500, 5000, 10000, 20000];
   const be = beAt(r, e, F.hurdle_per_hour), bePct = r2(be * 100);
+  /* gas-only break-even: what one 1% drop pays on this ticket, before carry or the hurdle */
+  const per1 = r.implied_value_usd * (S.cap / Math.max(1, FLOOR, r.tvl_usd));
+  const perGas = per1 > 0 ? e.fees / per1 : 1;
   const drops = [5, 10, 20, 30, 40, 60].concat(r6(be * 100)).sort((a, b) => a - b).filter((d, i, a) => a.indexOf(d) === i);
   const net = (d, dep) => r2(r.implied_value_usd * (d / 100) * (dep / Math.max(1, FLOOR, r.tvl_usd)) - e.fees - e.carry - F.hurdle_per_hour * e.hours);
   const zero = (d) => Math.abs(d - bePct) < 0.005;
@@ -826,7 +831,12 @@ function sensPanel(r, e) {
     }).join('') + '</tr>').join('') + '</tbody></table>' +
     '<div class="cost"><span>Break-even at $' + (S.cap / 1000) + 'k <b>' + pct(be, 2) + '</b></span><span>at $' + (2 * S.cap / 1000) + 'k <b>' + pct(be / 2, 2) + '</b></span>' +
     '<span>Gas <b>$' + e.fees.toFixed(2) + '</b></span><span>Carry <b>$' + e.carry.toFixed(2) + '</b></span><span>A hurdle <b>$' + (F.hurdle_per_hour * e.hours).toFixed(2) + '</b></span>' +
-    '<span>$2.5k needs <b>' + pct(2 * r2(be * 100) / 100, 2) + '</b></span></div></div>';
+    '<span>$2.5k needs <b>' + pct(2 * r2(be * 100) / 100, 2) + '</b></span></div>' +
+    /* C3 — step 7's numeric exit, and the gas bill that decides it, on the first screen: the drop share
+       that pays the plan twice over is the shipped step text read back, computed here from the same econ */
+    '<div class="exitx"><b>$' + e.fees.toFixed(2) + ' <em>in gas</em></b><span><b>Exit at day ' + holdFor(r, S.hold) + '</b> or as soon as the realised drop share reaches <b>' +
+    pct(Math.min(1, 2 * perGas), 2) + '</b> (twice the gas-only break-even) — TVL below <b>' + usd(r.tvl_usd * (1 - Math.min(1, 2 * perGas))) +
+    '</b>, whichever comes first.</span></div></div>';
 }
 /* C3 — one signal moved at a time, everything else at its snapshot value, re-scored through the shipped
    model (lib/model.ts writes r.sens): implied value, and the move against the base row */
@@ -990,7 +1000,7 @@ function valuePanel() {
   /* the same held-out population, scored three ways: the shipped walk-forward estimates, a leave-one-out
      refit per priced row, and the dumbest baseline there is — every row predicted at the median cap */
   const { loo: looMiss, flat: flatMiss } = missData();
-  return '<div class="panel"><h3>Value model <span>OLS in log space</span></h3>' +
+  return '<div class="panel"><h3>Value model <span>Huber-weighted log space · δ 1.345</span></h3>' +
     '<table class="grid"><tbody>' +
     kv('form', 'ln(mcap) = a + b · ln(TVL + 1) + offset[category]') +
     kv('a (intercept)', V.a.toFixed(4)) + kv('b (slope)', V.b.toFixed(4)) +
@@ -1068,7 +1078,7 @@ function oddsPanel() {
     kv('in-sample Brier / AUC', O.inBrier.toFixed(4) + ' / ' + O.inAuc.toFixed(4)) +
     kv('two-fold RMSE', O.twoFoldRmse.toFixed(4)) +
     kv('columns / ridge L2', O.names.length + ' / ' + O.l2 + ' (fixed before the folds, not re-chosen)') +
-    kv('ridge sweep (nested Brier)', '0.1750–0.1857 over L2 0.003–10; L2 ' + O.l2 + ' pre-registered') +
+    kv('ridge sweep (5-fold Brier)', O.ridge_sweep.lo.toFixed(4) + '–' + O.ridge_sweep.hi.toFixed(4) + ' over L2 ' + O.ridge_sweep.grid + '; L2 ' + O.l2 + ' pre-registered') +
     kv('TVL cuts (ln)', O.tvlCuts.map((x) => x.toFixed(2)).join(', ')) +
     kv('age cuts (days)', O.ageCuts.join(', ')) +
     '</tbody></table>' +
@@ -1077,7 +1087,7 @@ function oddsPanel() {
     O.tests.map((x) => '<tr><td class="left">' + esc(x.term) + '</td><td>' + x.brier.toFixed(4) + '</td><td>' + (x.deltaBrier >= 0 ? '+' : '') + x.deltaBrier.toFixed(4) +
       '</td><td>' + x.auc.toFixed(4) + '</td><td>' + (x.deltaAuc >= 0 ? '+' : '') + x.deltaAuc.toFixed(4) + '</td><td>' + verdictTag(x.verdict) + '</td></tr>').join('') +
     '</tbody></table>' +
-    '<div class="note"><b>Target AUC 0.83 not met — measured ceiling ' + O.cvAuc.toFixed(4) + '.</b> The 0.1695 / 0.8243 quoted in the plan does not reproduce from this pipeline; the shipped figure is what the folds print above, with the watchlist term disclosed as a curated prior. A block ships only when it beats both Brier and two-fold RMSE by 0.001.</div>' +
+    '<div class="note"><b>Target AUC 0.84 not met — measured ceiling ' + O.cvAuc.toFixed(4) + '.</b> The v24 refit re-ran every block under the same folds; the off-list figure above is the identical split with the watchlist columns dropped, and the gap is printed rather than tuned away. A block ships only when it beats both Brier and two-fold RMSE by 0.001.</div>' +
     '<h3 class="mt">Reliability <span>predicted → actual</span></h3>' +
     '<table class="grid"><thead><tr><th class="left">Bin</th><th>n</th><th>Predicted</th><th>Actual</th><th>Gap</th></tr></thead><tbody>' +
     O.reliability.map((b) => '<tr><td class="left">' + b.lo.toFixed(2) + '–' + b.hi.toFixed(2) + '</td><td>' + b.n + '</td><td>' + b.predicted.toFixed(3) +
@@ -1092,7 +1102,7 @@ function oddsAdmissionPanel() {
       '</td><td>' + (a.verdict === 'reference' ? '—' : (a.deltaBrier >= 0 ? '+' : '') + a.deltaBrier.toFixed(4)) + '</td><td>' + a.rmse.toFixed(4) +
       '</td><td>' + (a.verdict === 'reference' ? '—' : (a.deltaRmse >= 0 ? '+' : '') + a.deltaRmse.toFixed(4)) + '</td><td>' + verdictTag(a.verdict) + '</td></tr>').join('') +
     '</tbody></table>' +
-    '<div class="note">Same rule as the value model: a block must lower both errors by ' + O.placebo.bar + '. TVL quintiles are the reference; watchlist, the undated flag, age quartiles, category, chain membership and the TVL percentile block were admitted in that order, then 7-day growth (category-relative) was fitted on top of them; chain count and the placebo were refused.</div>' +
+    '<div class="note">Same rule as the value model: a block must lower both errors by ' + O.placebo.bar + '. TVL quintiles are the reference; watchlist, the undated flag, age quartiles, category, chain membership and the TVL percentile block were admitted in that order, then the watchlist × ln TVL slope and 7-day growth (category-relative) were fitted on top of them; chain count and the placebo were refused.</div>' +
     '<div class="rule"><b>Placebo rejected.</b> Δ Brier ' + (O.placebo.deltaBrier >= 0 ? '+' : '') + O.placebo.deltaBrier.toFixed(4) + ' and Δ RMSE ' +
     (O.placebo.deltaRmse >= 0 ? '+' : '') + O.placebo.deltaRmse.toFixed(4) + ' against the ' + O.placebo.bar + ' bar.</div>' +
     '<div class="rule"><b>Hedge re-test.</b> ' + esc(O.hedge.verdict) + ': the TVL-quintile-only blend was scored on the identical nested 5-fold split, λ ' +

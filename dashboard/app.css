@@ -204,8 +204,8 @@ table.board tbody tr.xrow>td{padding:0;border-bottom:1px solid var(--rule-2);bac
 .xbtn:hover{background:var(--ink);color:var(--paper);border-color:var(--ink)}
 
 /* ---------- queue / marginals ---------- */
-.qgrid{display:grid;grid-template-columns:1fr 1fr;gap:0 20px}
-.qrow{display:grid;grid-template-columns:18px 1fr auto auto;align-items:baseline;gap:8px;
+.qgrid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:0 20px}
+.qrow{display:grid;grid-template-columns:18px minmax(0,1fr) auto auto;align-items:baseline;gap:8px;
   padding:4px 0;border-bottom:1px dotted var(--rule);font:400 13px/1.3 var(--sans)}
 .qrow:last-child{border-bottom:0}
 .qrow .i{font:500 11px/1 var(--mono);color:var(--muted)}
@@ -450,6 +450,14 @@ table.steps tr[data-slug]:hover td{background:var(--paper-2)}
 .cost{display:flex;flex-wrap:wrap;gap:4px 14px;margin-top:8px;padding-top:7px;border-top:1px solid var(--rule);
   font:400 11.5px/1.4 var(--sans);color:var(--muted)}
 .cost b{color:var(--ink);font-family:var(--mono);font-variant-numeric:tabular-nums;font-weight:600}
+/* C3 — the exit trigger and the gas bill, inside the first-screen sensitivity panel */
+.exitx{margin-top:8px;padding:8px 10px;border-top:1.5px solid var(--ink);background:#F7EFE2;
+  display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+.exitx>b{font:600 25px/1 var(--serif);letter-spacing:-.02em;white-space:nowrap;font-variant-numeric:tabular-nums}
+.exitx>b em{display:inline-block;margin-left:2px;font:500 10.5px/1 var(--sans);font-style:normal;
+  letter-spacing:.09em;text-transform:uppercase;color:var(--ox);vertical-align:3px}
+.exitx>span{flex:1 1 150px;font:400 11.5px/1.42 var(--sans);color:var(--ink-2);min-width:0}
+.exitx>span b{font-weight:600;color:var(--ink)}
 .rule{margin-top:8px;padding:7px 10px;border-left:2px solid var(--ox);background:var(--paper-2);
   font:400 12px/1.5 var(--sans);color:var(--ink-2)}
 .rule b{color:var(--ink)}
@@ -561,6 +569,13 @@ table.sens tr.zero td:first-child{color:var(--ink)}
 .fdmain table.board td.rank small.rr{font-size:8.5px}
 .fdmain .vcell{width:168px}
 .fdmain .vcell .rb{width:150px}
+/* v24: the filtered view fits five farm rows on the first screen without shrinking type */
+main:has(.fdrow) .split{margin-bottom:10px}
+main:has(.fdrow) .tools{padding:4px 0 2px}
+main:has(.fdrow) .vline{margin-bottom:3px;padding:2px 14px}
+main:has(.fdrow) .fdrow{margin-top:4px}
+main:has(.fdrow) .fdrow table.board td{padding-top:4px;padding-bottom:4px}
+main:has(.fdrow) .fdrow table.board .vcell{padding-top:2px;padding-bottom:2px}
 .fdside{min-width:0}
 .fdside .panel{padding:9px 11px;margin-bottom:10px}
 .fdside .panel h3{font-size:12px;line-height:1.3}

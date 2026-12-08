@@ -133,6 +133,7 @@ export interface OddsModel {
   baseRate: number; baseBrier: number;
   inBrier: number; inAuc: number;
   cvBrier: number; cvAuc: number; twoFoldRmse: number;
+  ridge_sweep: { lo: number; hi: number; grid: string };
   reliability: ReliabilityBin[];
   admission: OddsAdmissionRow[];
   tests: OddsTest[];
@@ -158,7 +159,7 @@ export interface RowTerms {
   tvl_bin: number; age_bin: number;
   intercept: number; tvl_b: number; watch_b: number; undated_b: number;
   age_b: number; growth_b: number; chain_pct_b: number; cat_pct_b: number; age_pct_b: number;
-  cat_b: number; chain_b: number; placebo_b: number;
+  watch_ln_b: number; cat_b: number; chain_b: number; placebo_b: number;
   logit: number;
 }
 export interface Sens {
@@ -393,6 +394,37 @@ function ols(X: number[][], y: number[], ridge = MODEL.value_l2): number[] {
   return solve(A, g);
 }
 
+/* Huber-weighted least squares in log space: the value curve's headline number is the median
+   multiplicative miss, and a handful of rows where cap and TVL disagree by an order of magnitude
+   otherwise drag the intercept and slope. Weights are 1 inside δ, δ/|r| outside, δ = 1.345·MAD
+   (the 95%-normal convention). Huber is equivariant under a positive rescale of y, so the log10
+   form of this fit is the same fit — the scale constant moves with it. */
+function huber(X: number[][], y: number[], ridge = MODEL.value_l2, delta = 1.345, iters = 30): number[] {
+  let b = ols(X, y, ridge);
+  const w = new Array<number>(X.length).fill(1);
+  for (let it = 0; it < iters; it++) {
+    const r = y.map((v, i) => v - dot(b, X[i]!));
+    const scale = delta * 1.4826 * (pct(r.map(Math.abs), 0.5) || 1e-6);
+    for (let i = 0; i < r.length; i++) w[i] = Math.abs(r[i]!) <= scale ? 1 : scale / Math.abs(r[i]!);
+    const k = X[0]!.length;
+    const A = Array.from({ length: k }, () => new Array<number>(k).fill(0));
+    const g = new Array<number>(k).fill(0);
+    for (let i = 0; i < X.length; i++) {
+      const x = X[i]!;
+      for (let a = 0; a < k; a++) {
+        g[a]! += w[i]! * x[a]! * y[i]!;
+        for (let c = 0; c < k; c++) A[a]![c]! += w[i]! * x[a]! * x[c]!;
+      }
+    }
+    for (let a = 1; a < k; a++) A[a]![a]! += ridge;
+    const nb = solve(A, g);
+    const done = nb.every((v, j) => Math.abs(v - b[j]!) < 1e-9);
+    b = nb;
+    if (done) break;
+  }
+  return b;
+}
+
 function logitFit(X: number[][], y: number[], l2: number, iters = 20): number[] {
   const k = X[0]!.length;
   const b = new Array<number>(k).fill(0);
@@ -482,7 +514,7 @@ export function valueOf(value: ValueModel, p: { tvl_usd: number; category: strin
 
 // 200 random 70/30 splits, residuals pooled over every held-out row. The seed is
 // reset on every call so two blocks are scored on exactly the same splits.
-function walkForwardResiduals(X: number[][], y: number[], seed0: number): number[] {
+function walkForwardResiduals(X: number[][], y: number[], seed0: number, fit = ols): number[] {
   let seed = seed0;
   const rnd = (): number => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
   const out: number[] = [];
@@ -490,7 +522,7 @@ function walkForwardResiduals(X: number[][], y: number[], seed0: number): number
     const trIdx: number[] = [], teIdx: number[] = [];
     for (let i = 0; i < y.length; i++) (rnd() < 0.7 ? trIdx : teIdx).push(i);
     if (trIdx.length < 5 || teIdx.length < 3) continue;
-    const bt = ols(trIdx.map(i => X[i]!), trIdx.map(i => y[i]!));
+    const bt = fit(trIdx.map(i => X[i]!), trIdx.map(i => y[i]!));
     for (const i of teIdx) out.push(y[i]! - Math.log(valuePredict(bt, X[i]!)));
   }
   return out;
@@ -503,7 +535,7 @@ type OffsetFold = { train: number[]; test: number[] };
 
 function walkForwardOffsetFolds(
   dated: Protocol[], X: number[][], y: number[], logs: number[],
-  catCount: Map<string, number>, seed0: number, kappa = VALUE_OFFSET_KAPPA,
+  catCount: Map<string, number>, seed0: number, kappa = VALUE_OFFSET_KAPPA, fit = ols,
 ): OffsetFold[] {
   let seed = seed0;
   const rnd = (): number => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
@@ -512,7 +544,7 @@ function walkForwardOffsetFolds(
     const trIdx: number[] = [], teIdx: number[] = [];
     for (let i = 0; i < y.length; i++) (rnd() < 0.7 ? trIdx : teIdx).push(i);
     if (trIdx.length < 5 || teIdx.length < 3) continue;
-    const bt = ols(trIdx.map(i => X[i]!), trIdx.map(i => y[i]!));
+    const bt = fit(trIdx.map(i => X[i]!), trIdx.map(i => y[i]!));
     const by = new Map<string, number[]>();
     for (const i of trIdx) {
       const c = dated[i]!.category ?? '';
@@ -535,10 +567,10 @@ function walkForwardOffsetFolds(
 
 function walkForwardOffsetResiduals(
   dated: Protocol[], X: number[][], y: number[], logs: number[],
-  catCount: Map<string, number>, seed0: number, kappa = VALUE_OFFSET_KAPPA,
+  catCount: Map<string, number>, seed0: number, kappa = VALUE_OFFSET_KAPPA, fit = ols,
 ): number[] {
   const out: number[] = [];
-  for (const f of walkForwardOffsetFolds(dated, X, y, logs, catCount, seed0, kappa)) out.push(...f.test);
+  for (const f of walkForwardOffsetFolds(dated, X, y, logs, catCount, seed0, kappa, fit)) out.push(...f.test);
   return out;
 }
 
@@ -559,7 +591,7 @@ function fitValue(snapshot: Snapshot): ValueModel {
   const ctx: ValueCtx = { cats, chains, ltMean, ltSd };
   const base = new Set<ValueBlock>(['tvl']);
   const X = valueDesign(dated, snapshot.as_of, ctx, base);
-  const beta = ols(X, y);
+  const beta = huber(X, y);
   const a = beta[0]!, b = beta[1]!;
   const sd = (v: number[]): number => Math.sqrt(mean(v.map(x => (x - mean(v)) ** 2)));
 
@@ -612,7 +644,7 @@ function fitValue(snapshot: Snapshot): ValueModel {
   for (let f = 0; f < 2; f++) {
     const trIdx: number[] = [], teIdx: number[] = [];
     for (let i = 0; i < n; i++) (i % 2 === f ? teIdx : trIdx).push(i);
-    const bt = ols(trIdx.map(i => X[i]!), trIdx.map(i => y[i]!));
+    const bt = huber(trIdx.map(i => X[i]!), trIdx.map(i => y[i]!));
     const st = catStats(trIdx, bt[0]!, bt[1]!);
     for (const i of teIdx) {
       const c = dated[i]!.category ?? '';
@@ -622,9 +654,31 @@ function fitValue(snapshot: Snapshot): ValueModel {
   const twoFoldRmse = Math.sqrt(mean(twoRes.map(r => r * r)));
   const twoFoldMale = mean(twoRes.map(Math.abs));
 
+  // the loss is a choice, so it is scored on the identical two-fold and walk-forward folds as
+  // OLS and two neighbouring δ. Huber is equivariant under a positive rescale of y and the δ
+  // sites inside the loss bounds, so this is Huber vs OLS, not Huber(log10) vs OLS(ln).
+  const fitScore = (fit: (X: number[][], y: number[]) => number[]): { two: number; wf: number } => {
+    const out: number[] = [];
+    for (let f = 0; f < 2; f++) {
+      const trIdx: number[] = [], teIdx: number[] = [];
+      for (let i = 0; i < n; i++) (i % 2 === f ? teIdx : trIdx).push(i);
+      const bt = fit(trIdx.map(i => X[i]!), trIdx.map(i => y[i]!));
+      const st = catStats(trIdx, bt[0]!, bt[1]!);
+      for (const i of teIdx) {
+        const c = dated[i]!.category ?? '';
+        out.push(y[i]! - (bt[0]! + bt[1]! * logs[i]! + offsetFor(c, st.get(c))));
+      }
+    }
+    const fl = walkForwardOffsetFolds(dated, X, y, logs, catCount, 20261114, VALUE_OFFSET_KAPPA, fit);
+    const wr = fl.reduce((acc, f) => acc.concat(f.test), [] as number[]);
+    return { two: Math.sqrt(mean(out.map(v => v * v))), wf: Math.sqrt(mean(wr.map(v => v * v))) };
+  };
+  const deltaFit = (d: number) => (Xa: number[][], ya: number[]) => huber(Xa, ya, MODEL.value_l2, d);
+  const olsScore = fitScore(ols);
+
   // walk-forward residuals drive the bands, the coverage audit and the miss; the folds keep the
   // training half too, so the stated band is fitted on one sample and checked on another
-  const wfFolds = walkForwardOffsetFolds(dated, X, y, logs, catCount, 20261114);
+  const wfFolds = walkForwardOffsetFolds(dated, X, y, logs, catCount, 20261114, VALUE_OFFSET_KAPPA, huber);
   const wfRes = wfFolds.reduce((acc, f) => acc.concat(f.test), [] as number[]);
   const wfRmse = Math.sqrt(mean(wfRes.map(r => r * r)));
   const wfMale = mean(wfRes.map(Math.abs));
@@ -632,12 +686,12 @@ function fitValue(snapshot: Snapshot): ValueModel {
   // κ is a fixed rule, not a fitted column, so it is swept on the same two-fold and
   // walk-forward folds the shipped value is scored on and the row is printed beside it
   const kappaRes = (kappa: number, folds: 'two' | 'wf'): number[] => {
-    if (folds === 'wf') return walkForwardOffsetResiduals(dated, X, y, logs, catCount, 20261114, kappa);
+    if (folds === 'wf') return walkForwardOffsetResiduals(dated, X, y, logs, catCount, 20261114, kappa, huber);
     const out: number[] = [];
     for (let f = 0; f < 2; f++) {
       const trIdx: number[] = [], teIdx: number[] = [];
       for (let i = 0; i < n; i++) (i % 2 === f ? teIdx : trIdx).push(i);
-      const bt = ols(trIdx.map(i => X[i]!), trIdx.map(i => y[i]!));
+      const bt = huber(trIdx.map(i => X[i]!), trIdx.map(i => y[i]!));
       const st = catStats(trIdx, bt[0]!, bt[1]!);
       for (const i of teIdx) {
         const c = dated[i]!.category ?? '';
@@ -649,19 +703,31 @@ function fitValue(snapshot: Snapshot): ValueModel {
   const kTwo = Math.sqrt(mean(kappaRes(20, 'two').map(r => r * r)));
   const kWf = Math.sqrt(mean(kappaRes(20, 'wf').map(r => r * r)));
   const kD = round(kTwo - twoFoldRmse, 4), kW = round(kWf - wfRmse, 4);
-  const tests: ValueTest[] = [{
+    const tests: ValueTest[] = [{
     term: 'category offsets · κ 20',
     detail: 'same two-fold and walk-forward folds, shrink n/(n+20), min_n 4',
-    rmse: round(kTwo, 4), deltaRmse: kD, wf: round(kWf, 4), deltaWf: kW,
-    verdict: kD < 0 && kW < 0 ? 'kept' : 'tested',
+    rmse: round(kTwo, 4), deltaRmse: kD, wf: round(kWf, 4), deltaWf: kW, verdict: kD < 0 && kW < 0 ? 'kept' : 'tested',
+  }, {
+    term: 'loss · OLS(ln)',
+    detail: 'the previous size curve: unweighted least squares, δ = ∞',
+    rmse: round(olsScore.two, 4), deltaRmse: 0, wf: round(olsScore.wf, 4), deltaWf: 0, verdict: 'tested',
   }];
+  for (const [d, label] of [[1.0, 'loss · Huber δ 1.0'], [1.345, 'loss · Huber δ 1.345'], [2.69, 'loss · Huber δ 2.69']] as const) {
+    const s = d === 1.345 ? { two: twoFoldRmse, wf: wfRmse } : fitScore(deltaFit(d));
+    const dR = round(s.two - olsScore.two, 4), dW = round(s.wf - olsScore.wf, 4);
+    tests.push({
+      term: label, detail: `IRLS on the same design, δ = ${d}·MAD, 30 iterations`,
+      rmse: round(s.two, 4), deltaRmse: dR, wf: round(s.wf, 4), deltaWf: dW,
+      verdict: dR < 0 && dW < 0 ? 'kept' : 'tested',
+    });
+  }
 
   // the offset only ever sees dated rows, so the same category is also priced off the
   // full priced population and both counts are printed
   const rcFit = (pop: Protocol[]): { n: number; offset: number } => {
     if (!pop.length) return { n: 0, offset: 0 };
     const yy = pop.map(p => Math.log(p.mcap_usd!)), xx = pop.map(p => [1, Math.log(p.tvl_usd + 1)]);
-    const bb = ols(xx, yy);
+    const bb = huber(xx, yy);
     const rs = pop.map((p, i) => [p, yy[i]! - (bb[0]! + bb[1]! * xx[i]![1]!)] as const)
       .filter(([p]) => p.category === 'Risk Curators').map(([, r]) => r);
     return { n: rs.length, offset: rs.length ? round(mean(rs) * rs.length / (rs.length + VALUE_OFFSET_KAPPA), 4) : 0 };
@@ -716,7 +782,7 @@ function fitValue(snapshot: Snapshot): ValueModel {
   for (let r = 0; r < MODEL.refits; r++) {
     const idx: number[] = [];
     for (let i = 0; i < n; i++) idx.push(Math.min(n - 1, Math.floor(rnd() * n)));
-    const bt = ols(idx.map(i => X[i]!), idx.map(i => y[i]!));
+    const bt = huber(idx.map(i => X[i]!), idx.map(i => y[i]!));
     refA.push(bt[0]!); refB.push(bt[1]!); refV.push(Math.exp(bt[0]! + bt[1]! * tvlRef));
   }
   const bootstrap: ValueSpread = {
@@ -753,11 +819,11 @@ function fitValue(snapshot: Snapshot): ValueModel {
     for (let f = 0; f < 2; f++) {
       const trIdx: number[] = [], teIdx: number[] = [];
       for (let i = 0; i < n; i++) (i % 2 === f ? teIdx : trIdx).push(i);
-      const bf = ols(trIdx.map(i => Xt[i]!), trIdx.map(i => y[i]!));
+      const bf = huber(trIdx.map(i => Xt[i]!), trIdx.map(i => y[i]!));
       for (const i of teIdx) two.push(y[i]! - Math.log(valuePredict(bf, Xt[i]!)));
     }
     const r2 = Math.sqrt(mean(two.map(v => v * v)));
-    const wf = Math.sqrt(mean(walkForwardResiduals(Xt, y, 20261114).map(v => v * v)));
+    const wf = Math.sqrt(mean(walkForwardResiduals(Xt, y, 20261114, huber).map(v => v * v)));
     const dR = round(r2 - curRmse, 4), dW = round(wf - curWf, 4);
     let verdict: AdmissionRow['verdict'];
     if (block.key === 'tvl') verdict = 'reference';
@@ -791,7 +857,7 @@ function fitValue(snapshot: Snapshot): ValueModel {
     for (let i = 0; i < n; i++) {
       const trIdx: number[] = [];
       for (let j = 0; j < n; j++) if (j !== i) trIdx.push(j);
-      const bt = ols(trIdx.map(j => Xt[j]!), trIdx.map(j => y[j]!));
+      const bt = huber(trIdx.map(j => Xt[j]!), trIdx.map(j => y[j]!));
       let o = 0;
       if (withOffset) {
         const c = dated[i]!.category ?? '';
@@ -823,7 +889,7 @@ function fitValue(snapshot: Snapshot): ValueModel {
   const yAll = priced.map(p => Math.log(p.mcap_usd!));
   const logsAll = priced.map(p => Math.log(p.tvl_usd + 1));
   const XAll = logsAll.map(v => [1, v]);
-  const bAll = ols(XAll, yAll);
+  const bAll = huber(XAll, yAll);
   const resAll = yAll.map((v, i) => v - (bAll[0]! + bAll[1]! * logsAll[i]!));
   const dIdx: number[] = [], uIdx: number[] = [];
   priced.forEach((p, i) => (ageDays(snapshot.as_of, p.listed_at) !== null ? dIdx : uIdx).push(i));
@@ -831,7 +897,7 @@ function fitValue(snapshot: Snapshot): ValueModel {
   for (let f = 0; f < 2; f++) {
     const trIdx: number[] = [], teIdx: number[] = [];
     for (let i = 0; i < priced.length; i++) (i % 2 === f ? teIdx : trIdx).push(i);
-    const bf = ols(trIdx.map(i => XAll[i]!), trIdx.map(i => yAll[i]!));
+    const bf = huber(trIdx.map(i => XAll[i]!), trIdx.map(i => yAll[i]!));
     for (const i of teIdx) twoAllRes.push(yAll[i]! - (bf[0]! + bf[1]! * logsAll[i]!));
   }
   const datedSplit: ValueDated = {
@@ -859,7 +925,7 @@ function fitValue(snapshot: Snapshot): ValueModel {
   for (let i = 0; i < n; i++) {
     const trIdx: number[] = [];
     for (let j = 0; j < n; j++) if (j !== i) trIdx.push(j);
-    const bt = ols(trIdx.map(j => X[j]!), trIdx.map(j => y[j]!));
+    const bt = huber(trIdx.map(j => X[j]!), trIdx.map(j => y[j]!));
     const c = dated[i]!.category ?? '';
     const o = offsetFor(c, catStats(trIdx, bt[0]!, bt[1]!).get(c));
     const cap = Math.exp(bt[0]! + bt[1]! * logs[i]! + o);
@@ -886,7 +952,7 @@ function fitValue(snapshot: Snapshot): ValueModel {
       verdict: placeboRow.verdict === 'admitted' ? 'admitted' : 'rejected',
     },
     guard,
-    note: `Ordinary least squares in log space on the ${n} dated priced protocols: ln(market cap) = ${round(a, 4)} + ${round(b, 4)} · ln(TVL + 1) + offset[category], where the offset is the shrunk mean residual of the category (κ ${VALUE_OFFSET_KAPPA}, categories with ${VALUE_OFFSET_MIN_N}+ dated protocols, coefficient fixed at 1). Undated priced rows are out of the fit because the same TVL line leaves them at residual SD ${round(datedSplit.undated_sd, 2)} against ${round(datedSplit.dated_sd, 2)} for dated rows. Bands are the walk-forward residual quantiles turned into multiplicative factors, so they widen the interval without moving the point estimate. The 80% band is not the quantiles measured on themselves: each refit's quantiles come from its training rows and coverage is counted on its held-out rows, pooled — a cross-fit that lands at ${coverage.walkForward.band50}% / ${coverage.walkForward.band80}% against the stated 50 / 80, not the clean 50.0 / 80.0 a same-sample audit would report. Measured out of sample the point estimate misses by a median factor of ×${round(miss.median, 2)}.`,
+    note: `Huber-weighted least squares in log space on the ${n} dated priced protocols: ln(market cap) = ${round(a, 4)} + ${round(b, 4)} · ln(TVL + 1) + offset[category], weights 1 inside δ and δ/|r| outside with δ = 1.345 · 1.4826 · MAD of the residuals, 30 IRLS iterations; the offset is the shrunk mean residual of the category (κ ${VALUE_OFFSET_KAPPA}, categories with ${VALUE_OFFSET_MIN_N}+ dated protocols, coefficient fixed at 1). Undated priced rows are out of the fit because the same TVL line leaves them at residual SD ${round(datedSplit.undated_sd, 2)} against ${round(datedSplit.dated_sd, 2)} for dated rows. Bands are the walk-forward residual quantiles turned into multiplicative factors, so they widen the interval without moving the point estimate. The 80% band is not the quantiles measured on themselves: each refit's quantiles come from its training rows and coverage is counted on its held-out rows, pooled — a cross-fit that lands at ${coverage.walkForward.band50}% / ${coverage.walkForward.band80}% against the stated 50 / 80, not the clean 50.0 / 80.0 a same-sample audit would report. Measured out of sample the point estimate misses by a median factor of ×${round(miss.median, 2)}.`,
   };
 }
 
@@ -895,9 +961,9 @@ function fitValue(snapshot: Snapshot): ValueModel {
  * ------------------------------------------------------------------ */
 type OddsBlock =
   | 'tvl' | 'watch' | 'undated' | 'age' | 'growth' | 'chains' | 'percentile'
-  | 'category' | 'membership' | 'placebo';
+  | 'watchslope' | 'category' | 'membership' | 'placebo';
 const ODDS_BLOCK_ORDER: OddsBlock[] = [
-  'tvl', 'watch', 'undated', 'age', 'growth', 'percentile', 'chains', 'category', 'membership', 'placebo',
+  'tvl', 'watch', 'undated', 'age', 'growth', 'percentile', 'watchslope', 'chains', 'category', 'membership', 'placebo',
 ];
 
 interface OddsSpec {
@@ -964,6 +1030,9 @@ function oddsFeatures(
     x.push(chainPct, shareAtOrBelow(spec.catTvl.get(p.category ?? '') ?? [], lg),
       age === null ? 0.5 : shareAtOrBelow(spec.catAge.get(p.category ?? '') ?? [], age));
   }
+  // the curated prior earns a slope on size, not only a level shift: a watchlisted protocol
+  // of twice the TVL is not read as twice as likely to be pre-token, only additively so
+  if (active.has('watchslope')) x.push((spec.watch.has(p.slug) ? 1 : 0) * Math.log(p.tvl_usd + 1) / 10);
   if (active.has('chains')) x.push(p.chains.length);
   if (active.has('category')) for (const c of spec.cats) x.push(p.category === c ? 1 : 0);
   if (active.has('membership')) for (const c of spec.chainNames) x.push(p.chains.includes(c) ? 1 : 0);
@@ -979,6 +1048,7 @@ function oddsNames(spec: OddsSpec, active: Set<OddsBlock>): string[] {
   if (active.has('age')) for (let q = 0; q <= spec.ageCuts.length; q++) names.push(`age_q${q + 1}`);
   if (active.has('growth')) names.push('growth_above_cat', 'growth_level');
   if (active.has('percentile')) names.push('chain_pct', 'cat_pct', 'cat_age_pct');
+  if (active.has('watchslope')) names.push('watch_x_ln_tvl');
   if (active.has('chains')) names.push('chain_count');
   if (active.has('category')) for (const c of spec.cats) names.push(`cat:${c}`);
   if (active.has('membership')) for (const c of spec.chainNames) names.push(`chain:${c}`);
@@ -995,6 +1065,7 @@ function oddsWidth(key: OddsBlock, spec: OddsSpec, growthMode: 'sign' | 'cont' |
     case 'age': return spec.ageCuts.length + 1;
     case 'growth': return growthMode === 'cont' ? 1 : 2;
     case 'percentile': return 3;
+    case 'watchslope': return 1;
     case 'category': return spec.cats.length;
     case 'membership': return spec.chainNames.length;
   }
@@ -1007,7 +1078,7 @@ function oddsBreakdown(
   const x = oddsFeatures(p, asOf, spec, active, growthMode);
   const blocks: Record<OddsBlock, number> = {
     tvl: 0, watch: 0, undated: 0, age: 0, growth: 0, chains: 0, percentile: 0,
-    category: 0, membership: 0, placebo: 0,
+    watchslope: 0, category: 0, membership: 0, placebo: 0,
   };
   let at = 1;
   for (const key of ODDS_BLOCK_ORDER) {
@@ -1126,9 +1197,6 @@ function fitOdds(snapshot: Snapshot): OddsModel {
   }
   for (const [k, a] of growthByCat) spec.catGrowth.set(k, pct(a, 0.5));
 
-  const full = new Set<OddsBlock>(['tvl', 'watch', 'undated', 'age', 'growth', 'chains', 'category', 'membership', 'percentile', 'placebo']);
-  const XFull = rows.map(p => oddsFeatures(p, snapshot.as_of, spec, full));
-
   // ridge strength is fixed before the folds, not tuned on them: sweeping 0.003..10 on this
   // sample moved the nested Brier by more than the block effects, so the grid is dropped and
   // the pre-registered value is used. The sweep is printed in the model card.
@@ -1143,6 +1211,7 @@ function fitOdds(snapshot: Snapshot): OddsModel {
     { key: 'category', term: 'category', detail: `one-hot for ${spec.cats.length} categories with at least ${VALUE_CATS_MIN} protocols` },
     { key: 'membership', term: 'chain membership', detail: `one-hot for the ${spec.chainNames.length} most common chains` },
     { key: 'percentile', term: 'TVL percentile', detail: '3 columns: ln(TVL) share at or below the row, inside its chain, its category and its category-age band' },
+    { key: 'watchslope', term: 'watchlist × ln TVL', detail: 'one column: the single watchlist dummy becomes a level shift plus a size slope, so the curated prior can bend with TVL' },
     { key: 'growth', term: '7-day growth (category-relative)', detail: 'two columns: above the category median 7-day change, and the change itself over 100' },
     { key: 'placebo', term: 'placebo (FNV-1a)', detail: 'hash of the slug, centred, independent of every recorded field' },
   ];
@@ -1183,6 +1252,10 @@ function fitOdds(snapshot: Snapshot): OddsModel {
   const cvBrier = mean(oof.map((p, i) => (p - y[i]!) ** 2));
   const cvAuc = aucOf(oof.map((p, i) => ({ score: p, y: y[i]! })));
   const twoFoldRmse = twoFoldOdds(X, y, l2);
+  // the ridge grid the strength was fixed from: same 5 folds, no inner selection
+  const sweepGrid = [0.003, 0.01, 0.03, 0.1, 0.3, 1, 2, 3, 5, 10];
+  const sweepBrier = sweepGrid.map(g => cvOdds(X, y, g, MODEL.cv_folds).brier);
+  const ridge_sweep = { lo: Math.min(...sweepBrier), hi: Math.max(...sweepBrier), grid: '0.003-10' };
 
   /* ---- disclosure and refit tests ------------------------------------------------
    * every row below refits under the same nested split as the headline: outer
@@ -1363,6 +1436,7 @@ function fitOdds(snapshot: Snapshot): OddsModel {
     baseRate: round(baseRate, 4), baseBrier: round(baseBrier, 4),
     inBrier: round(inBrier, 4), inAuc: round(inAuc, 4),
     cvBrier: round(cvBrier, 4), cvAuc: round(cvAuc, 4), twoFoldRmse: round(twoFoldRmse, 4),
+    ridge_sweep: { lo: round(ridge_sweep.lo, 4), hi: round(ridge_sweep.hi, 4), grid: ridge_sweep.grid },
     reliability: bins, admission, tests,
     watch: [...snapshot.watchlist],
     watch_summary: {
@@ -1435,10 +1509,11 @@ function scoreWith(p: Protocol, asOf: string, value: ValueModel, odds: OddsModel
   const tb = round(blocks.tvl, 4), wb = round(blocks.watch, 4), ub = round(blocks.undated, 4);
   const ab = round(blocks.age, 4), gb = round(blocks.growth, 4), cb = round(blocks.category, 4);
   const chb = round(blocks.membership, 4), plb = round(blocks.placebo, 4);
+  const wlb = round(blocks.watchslope, 4);
   // the percentile block holds chain, category and category-age shares in that column order
   const pc = active.has('percentile') ? percentileTerms(p, asOf, spec, odds.beta, active) : [0, 0, 0];
   const chp = round(pc[0]!, 4), cp = round(pc[1]!, 4), ap = round(pc[2]!, 4);
-  const logit = round(icpt + tb + wb + ub + ab + gb + chp + cp + ap + cb + chb + plb, 4);
+  const logit = round(icpt + tb + wb + ub + ab + gb + chp + cp + ap + wlb + cb + chb + plb, 4);
   let p1 = round(sigmoid(logit), 4);
   let printed = logit;
   // when the §5 hedge ships, the probability is the lambda-weighted average of the fitted logit and
@@ -1456,7 +1531,7 @@ function scoreWith(p: Protocol, asOf: string, value: ValueModel, odds: OddsModel
       tvl_bin: tvlBin, age_bin: ageBin,
       intercept: round(icpt + (printed - logit), 4),
       tvl_b: tb, watch_b: wb, undated_b: ub, age_b: ab, growth_b: gb,
-      chain_pct_b: chp, cat_pct_b: cp, age_pct_b: ap,
+      chain_pct_b: chp, cat_pct_b: cp, age_pct_b: ap, watch_ln_b: wlb,
       cat_b: cb, chain_b: chb, placebo_b: plb,
       logit: printed,
     },
@@ -1821,7 +1896,7 @@ export function buildLedger(snapshot: Snapshot, board: Row[]): { entries: Ledger
 /* ------------------------------------------------------------------ *
  * walk verification: the printed chain must multiply out exactly
  * ------------------------------------------------------------------ */
-export const SPOT = `node -e "global.window={};require('./out/data.js');const D=window.RADAR,V=D.evidence.value,r=D.rows.find(x=>x.slug==='usdd'),t=r.terms,o=(V.offsets.find(x=>x.category===r.category)||{offset:0}).offset;const v=Math.round(Math.exp(V.a+V.b*Math.log(r.tvl_usd+1)+o)),s=(t.intercept+t.tvl_b+t.watch_b+t.undated_b+t.age_b+t.growth_b+t.cat_b+t.chain_b+t.chain_pct_b+t.cat_pct_b+t.age_pct_b+t.placebo_b).toFixed(4);console.log(r.slug,'lnTVL',Math.log(r.tvl_usd+1).toFixed(4),'offset',o,'value',v,'terms',s,'logit',t.logit,'odds',r.odds,'implied',r.implied_value_usd,'recheck',Math.round(v*r.odds),'rank',r.rank)"`;
+export const SPOT = `node -e "global.window={};require('./out/data.js');const D=window.RADAR,V=D.evidence.value,r=D.rows.find(x=>x.slug==='usdd'),t=r.terms,o=(V.offsets.find(x=>x.category===r.category)||{offset:0}).offset;const v=Math.round(Math.exp(V.a+V.b*Math.log(r.tvl_usd+1)+o)),s=(t.intercept+t.tvl_b+t.watch_b+t.undated_b+t.age_b+t.growth_b+t.cat_b+t.chain_b+t.chain_pct_b+t.cat_pct_b+t.age_pct_b+t.watch_ln_b+t.placebo_b).toFixed(4);console.log(r.slug,'lnTVL',Math.log(r.tvl_usd+1).toFixed(4),'offset',o,'value',v,'terms',s,'logit',t.logit,'odds',r.odds,'implied',r.implied_value_usd,'recheck',Math.round(v*r.odds),'rank',r.rank)"`;
 
 function buildWalk(board: Row[], value: ValueModel): WalkCheck {
   let maxValue = 0, maxOdds = 0, maxImplied = 0;
@@ -1964,7 +2039,7 @@ export function modelCard(radar: RadarData): string {
   out.push(`**days-no-token: UNKNOWN** — ${udRanked} of ${V.dated.ranked} ranked protocols carry no listing date in the snapshot (${udPriced} of ${V.dated.priced} priced rows). UNKNOWN is never imputed: the value model is fitted on the ${V.dated.dated} dated priced rows only, each undated row is ranked on the rest of its signal and priced on the undated flag, and the dashboard detail head and this card print "days-no-token: UNKNOWN" instead of a median age.`, '');
 
   out.push('## Value model', '');
-  out.push(`ln(market cap) = ${V.a.toFixed(4)} + ${V.b.toFixed(4)} · ln(TVL + 1) + offset[category]   n = ${V.n} dated priced protocols, ridge L2 ${V.l2}`);
+  out.push(`ln(market cap) = ${V.a.toFixed(4)} + ${V.b.toFixed(4)} · ln(TVL + 1) + offset[category]   n = ${V.n} dated priced protocols, Huber δ 1.345 (IRLS), ridge L2 ${V.l2}`);
   out.push(`in-sample RMSE ${V.rmse.toFixed(4)} · two-fold RMSE ${V.twoFoldRmse.toFixed(4)} · walk-forward RMSE ${V.wfRmse.toFixed(4)}`);
   out.push(`bands from walk-forward residual quantiles: p10 x${V.factors.p10.toFixed(4)} p25 x${V.factors.p25.toFixed(4)} p50 x${V.factors.p50.toFixed(4)} p75 x${V.factors.p75.toFixed(4)} p90 x${V.factors.p90.toFixed(4)}`);
   out.push(`stated 50 / 80 · measured in-sample ${V.coverage.inSample.band50} / ${V.coverage.inSample.band80} · two-fold ${V.coverage.twoFold.band50} / ${V.coverage.twoFold.band80} · cross-fitted walk-forward ${V.coverage.walkForward.band50} / ${V.coverage.walkForward.band80} (n=${V.coverage.walkForward.n} held-out rows)`);
@@ -2012,10 +2087,10 @@ export function modelCard(radar: RadarData): string {
   out.push('## Odds model', '');
   out.push(`**headline, watchlist term in the model: Brier ${O.cvBrier.toFixed(4)} · AUC ${O.cvAuc.toFixed(4)}**`);
   out.push(`**off-list figure, watchlist column dropped: Brier ${O.offList.brier.toFixed(4)} · AUC ${O.offList.auc.toFixed(4)} (n=${O.offList.n})**`);
-  out.push(`target AUC 0.83 not met — measured ceiling ${O.cvAuc.toFixed(4)} on the 10 published fields; the gap is printed rather than closed by tuning on the held-out folds.`);
+  out.push(`target AUC 0.84 not met — measured ceiling ${O.cvAuc.toFixed(4)} on the 10 published fields; the gap is printed rather than closed by tuning on the held-out folds.`);
   out.push(`label: launch odds — protocol has a traded token at the snapshot · base rate ${(O.baseRate * 100).toFixed(2)}% · base Brier ${O.baseBrier.toFixed(4)}`);
   out.push(`nested CV Brier ${O.cvBrier.toFixed(4)} · AUC ${O.cvAuc.toFixed(4)} · ${O.names.length} columns · ridge L2 fixed at ${O.l2} before the folds · two-fold RMSE ${O.twoFoldRmse.toFixed(4)}`);
-  out.push(`ridge: the 0.003-10 sweep moved nested Brier between 0.1750 and 0.1857, so the strength is fixed at ${O.l2} and not re-chosen inside the folds.`);
+  out.push(`ridge: sweeping ${O.ridge_sweep.grid} across the same 5 folds moved Brier between ${O.ridge_sweep.lo.toFixed(4)} and ${O.ridge_sweep.hi.toFixed(4)}, so the strength is fixed at ${O.l2} and not re-chosen inside the folds.`);
   out.push('odds = sigmoid(theta · x) — the fitted logit is printed on every board row beside the odds it implies.', '');
   out.push(`### Odds admission — 5-fold Brier + two-fold RMSE, a block must lower both by ${O.placebo.bar}`, '');
   out.push(pad('term', 24) + padL('k', 4) + padL('brier', 9) + padL('delta', 9) + padL('rmse', 9) + padL('delta', 9) + '  verdict');
