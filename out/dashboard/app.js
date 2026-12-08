@@ -510,8 +510,8 @@ function figValuePanel(r) {
     cells('4', '+ a', V.a.toFixed(4), t2.toFixed(4) + ' log', '—'),
     cells('5', 'offset[' + esc(r.category || 'none') + ']', offsetRead, tot.toFixed(4) + ' log', '—'),
     cells('6', 'exp(·)', 'e^' + tot.toFixed(4), vNow, imp, 'tot'),
-    cells('7', '+ 7-day growth', 'not applied — rejected on both folds', vNow, imp),
-    cells('8', '+ ln age', 'not applied — rejected on both folds', vNow, imp),
+    cells('7', '+ 7-day growth', 'not applied here — rejected on both folds; live in the odds model', vNow, imp),
+    cells('8', '+ ln age', 'not applied here — rejected on both folds; live in the odds model', vNow, imp),
     cells('9', '+ chain count', 'not applied — rejected on both folds', vNow, imp),
     cells('', 'placebo', 'not applied — rejected on both folds', vNow, imp),
   ].join('');
@@ -519,6 +519,14 @@ function figValuePanel(r) {
     '<table class="steps calc"><thead><tr><th>Step</th><th>Term</th><th>Reading</th><th class="r">Running</th><th class="r">Implied</th></tr></thead><tbody>' +
     vrows + '</tbody></table>' +
     testedNote() + '</div>';
+}
+/* the growth columns are category-relative, so the label has to say where this row sits in its own category;
+   a category with one priced row has no median to be above or below, and the flag is zero by construction */
+function growthPos(r) {
+  const med = (O.pct.growth || {})[r.category || ''] || 0;
+  const g = r.change_7d == null ? 0 : r.change_7d;
+  const n = ROWS.filter((x) => x.category === r.category).length;
+  return n < 2 ? 'only row in ' + esc(r.category || 'no category') : (g > med ? 'above' : 'below') + ' category median';
 }
 function figOddsPanel(r) {
   const t = r.terms;
@@ -533,7 +541,10 @@ function figOddsPanel(r) {
     ...(r.age_days == null ? [['days-no-token: UNKNOWN', 'no listing date — the undated flag, fitted', t.undated_b]] : []),
     [r.age_days == null ? 'age bin · unknown' : 'age quartile ' + (t.age_bin + 1),
       r.age_days == null ? 'fitted at the unknown-age bin, no imputed age' : 'one-hot · 4 bins, unknown age at 365d', t.age_b],
-    ['7-day growth ' + (r.change_7d == null ? 'unknown' : r.change_7d < 0 ? 'down' : 'up'), 'dummy · ' + chg(r.change_7d) + ' over 7 days', t.growth_b],
+    ['7-day growth · ' + growthPos(r),
+      'two columns · ' + chg(r.change_7d) + ' ' + (ROWS.filter((x) => x.category === r.category).length < 2
+        ? '— no category median for a single-row category, flag 0 by construction'
+        : 'vs category median ' + chg((O.pct.growth || {})[r.category || ''] || 0)), t.growth_b],
     ['category · ' + (r.category || 'none'), 'one-hot · 28 categories with 4+ rows', t.cat_b],
     ['chain membership', 'one-hot · ' + r.chains.join(', '), t.chain_b],
     ['percentile block', 'chain + category + age percentiles, kept together', t.chain_pct_b + t.cat_pct_b + t.age_pct_b],
@@ -562,7 +573,48 @@ function testedNote() {
   const pair = (label) => { const t = at(label); return t.twoFold.toFixed(4) + ' / ' + t.wf.toFixed(4); };
   return '<div class="note tnu"><b>Tested, not used</b> 7-day growth (' + pair('+ 7-day growth') +
     ') · ln age (' + pair('+ ln age') + ') · chain count (' + pair('+ chain count') +
-    ') — each failed to beat the kept model on both folds on the dated sample, so growth and age price the odds and the farm timing, not the cap.</div>';
+    ') — each failed to beat the kept value model on both folds on the dated sample, so growth and age price the odds and the farm timing, not the cap. They are not dropped: the odds model fits growth against its category median and age as quartiles, and the signals panel below shows both moving this row.</div>';
+}
+/* C2 — one row per signal: the fitted coefficient and this row's own contribution in log-implied units,
+   so a bar twice as long squares the multiplier. The three rows plus the terms printed outside them
+   close to ln(implied value), which is the point of the panel: every signal is live and visible here */
+function signalPanel(r) {
+  const t = r.terms, lnT = Math.log(r.tvl_usd + 1);
+  const g = r.change_7d == null ? 0 : r.change_7d;
+  const med = (O.pct.growth || {})[r.category || ''] || 0;
+  const ni = O.names.indexOf('growth_above_cat'), li = O.names.indexOf('growth_level');
+  const bFlag = ni >= 0 ? O.beta[ni] : 0, bLvl = li >= 0 ? O.beta[li] : 0;
+  const single = ROWS.filter((x) => x.category === r.category).length < 2;
+  const rows = [
+    ['TVL', 'value + odds', 'value ' + V.b.toFixed(4) + ' × ln(TVL + 1)',
+      'odds quintile ' + (t.tvl_bin + 1) + ' ' + sgn(t.tvl_b) + ' · percentile ' + sgn(t.chain_pct_b + t.cat_pct_b),
+      usd(r.tvl_usd) + ' → ln ' + lnT.toFixed(4), 'chain + category rank',
+      V.b * lnT + t.tvl_b + t.chain_pct_b + t.cat_pct_b],
+    ['7-day growth', 'odds only', 'flag ' + sgn(bFlag) + ' · level ' + sgn(bLvl),
+      'two columns · ' + (single ? 'flag 0, single-row category' : 'against the category median'),
+      chg(r.change_7d) + ' · ' + growthPos(r), single ? 'category median = own change' : 'median ' + chg(med),
+      t.growth_b],
+    ['no-token age', 'odds only', 'quartile ' + sgn(t.age_b) + ' · pct ' + sgn(t.age_pct_b),
+      r.age_days == null ? 'undated flag ' + sgn(t.undated_b) + ' · no imputed age' : 'dated, undated flag 0',
+      r.age_days == null ? 'UNKNOWN — no listing date' : r.age_days + ' days → quartile ' + (t.age_bin + 1) + ' of 4',
+      r.age_days == null ? 'fitted at the unknown-age bin' : 'binned, not linear',
+      t.age_b + t.undated_b + t.age_pct_b],
+  ];
+  const sum = rows.reduce((a, x) => a + x[6], 0);
+  const rest = Math.log(r.implied_value_usd) - sum;
+  const mx = Math.max.apply(null, rows.map((x) => Math.abs(x[6])).concat([0.05]));
+  /* floor the width so a small but live term is never an invisible sliver */
+  const bar = (c) => '<div class="sbar"><i class="' + (c >= 0 ? 'pos" style="left:50%;width:' : 'neg" style="right:50%;width:') +
+    Math.max(1.6, Math.abs(c) / mx * 50).toFixed(1) + '%"></i></div>';
+  return '<div class="panel sigp"><h3>Signals that drive value <span>fitted coefficient → this row\'s contribution, in log-implied units</span></h3>' +
+    '<div class="sighead"><span>Signal · fitted coefficient</span><span>This row\'s input</span><span class="r">Contribution · log</span></div>' +
+    rows.map((x) => '<div class="sigrow"><div class="sigk"><b>' + x[0] + '<em>' + x[1] + '</em></b><span>' + x[2] + '</span><span>' + x[3] + '</span></div>' +
+      '<div class="sigv"><b>' + x[4] + '</b><span>' + x[5] + '</span></div>' +
+      '<div class="sigb">' + bar(x[6]) + '<b>' + sgn(x[6]) + '</b></div></div>').join('') +
+    '<div class="note">Bars share one log scale and the three contributions add to ' + sgn(sum) +
+    '; the value intercept and category offset, the odds intercept, watchlist, category and chain one-hots, chain count and placebo add ' + sgn(rest) +
+    ', and the total is ln ' + usd(r.implied_value_usd) + ' = ' + Math.log(r.implied_value_usd).toFixed(4) + '. ' +
+    'Growth and age price the odds only — both missed the value model\'s dual-fold bar, and the value table above prints each as tested, not used.</div></div>';
 }
 function peersPanel(r) {
   const lr = Math.log(r.tvl_usd + 1);
@@ -589,8 +641,10 @@ function peersPanel(r) {
 }
 /* size curve: ln market cap against ln TVL, the fit drawn through it */
 function curvePanel(r) {
-  /* drawn in the panel's own pixel units — 440 wide is the column's inner width, so the 9px labels stay 9px */
-  const W = 440, H = 104, L = 38, R = 8, T = 10, B = 22;
+  /* drawn in the panel's own pixel units — 440 wide is the column's inner width, so the 11px labels stay 11px;
+     the plot is 176 tall (was 104) so the decade grid and the axes can be read at 1440×900 without zooming */
+  const W = 440, H = 176, L = 54, R = 8, T = 16, B = 40;
+  const midY = (T + H - B) / 2;
   /* x is the cap the curve implies for a row's TVL, y is the cap that actually trades: one log span for
      both axes, so a dot on the identity line is a protocol priced exactly at the curve */
   const px = D.priced.filter((p) => p.mcap_usd > 0 && p.tvl_usd > 0)
@@ -613,14 +667,14 @@ function curvePanel(r) {
     X(v2).toFixed(1) + ',' + Y(V.factors.p25 * v2).toFixed(1) + ' ' +
     X(v2).toFixed(1) + ',' + Y(V.factors.p75 * v2).toFixed(1) + ' ' +
     X(v1).toFixed(1) + ',' + Y(V.factors.p75 * v1).toFixed(1) + '" fill="#8C3B1E" opacity=".09"/>' +
-    '<text x="' + (W - R - 2) + '" y="' + (T + 10) + '" text-anchor="end" font-size="9" fill="#8C3B1E">P25–P75 ×' +
+    '<text x="' + (W - R - 2) + '" y="' + (T + 11) + '" text-anchor="end" font-size="10" fill="#8C3B1E" stroke="#FAF6EF" stroke-width="3" paint-order="stroke">P25–P75 ×' +
     V.factors.p25.toFixed(2) + '–×' + V.factors.p75.toFixed(2) + '</text>';
   return '<div class="panel"><h3>Size curve <span>x = implied cap, y = cap that trades · ' + px.length + ' priced rows</span></h3>' +
     '<svg class="curve" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="market cap against TVL">' +
     yticks.map((t) => '<line x1="' + L + '" y1="' + Y(t).toFixed(1) + '" x2="' + (W - R) + '" y2="' + Y(t).toFixed(1) + '" stroke="#E1D7C3" stroke-width=".8"/>' +
-      '<text x="' + (L - 5) + '" y="' + (Y(t) + 3).toFixed(1) + '" text-anchor="end" font-size="9" fill="#7A6E5C">' + lb(t) + '</text>').join('') +
+      '<text x="' + (L - 6) + '" y="' + (Y(t) + 4).toFixed(1) + '" text-anchor="end" font-size="11" fill="#7A6E5C">' + lb(t) + '</text>').join('') +
     ticks.map((t) => '<line x1="' + X(t).toFixed(1) + '" y1="' + T + '" x2="' + X(t).toFixed(1) + '" y2="' + (H - B) + '" stroke="#E1D7C3" stroke-width=".8"/>' +
-      '<text x="' + X(t).toFixed(1) + '" y="' + (H - B + 12) + '" text-anchor="middle" font-size="9" fill="#7A6E5C">' + lb(t) + '</text>').join('') +
+      '<text x="' + X(t).toFixed(1) + '" y="' + (H - B + 16) + '" text-anchor="middle" font-size="11" fill="#7A6E5C">' + lb(t) + '</text>').join('') +
     '<line x1="' + L + '" y1="' + (H - B) + '" x2="' + (W - R) + '" y2="' + (H - B) + '" stroke="#CDBFA4" stroke-width="1"/>' +
     '<line x1="' + L + '" y1="' + T + '" x2="' + L + '" y2="' + (H - B) + '" stroke="#CDBFA4" stroke-width="1"/>' +
     band +
@@ -628,7 +682,9 @@ function curvePanel(r) {
     identity +
     '<line x1="' + X(r.value_usd).toFixed(1) + '" y1="' + Y(r.value_usd).toFixed(1) + '" x2="' + X(r.value_usd).toFixed(1) + '" y2="' + (H - B) + '" stroke="#8C3B1E" stroke-width=".9" stroke-dasharray="2 2"/>' +
     '<circle cx="' + X(r.value_usd).toFixed(1) + '" cy="' + Y(r.value_usd).toFixed(1) + '" r="4.4" fill="none" stroke="#1B1A17" stroke-width="1.3"/>' +
-    '<text x="' + (X(r.value_usd) + 8).toFixed(1) + '" y="' + (Y(r.value_usd) - 6).toFixed(1) + '" font-size="10" fill="#1B1A17">' + esc(r.slug) + '</text>' +
+    '<text x="' + (X(r.value_usd) + 8).toFixed(1) + '" y="' + (Y(r.value_usd) - 7).toFixed(1) + '" font-size="11" fill="#1B1A17" stroke="#FAF6EF" stroke-width="3" paint-order="stroke">' + esc(r.slug) + '</text>' +
+    '<text x="' + ((L + W - R) / 2).toFixed(1) + '" y="' + (H - 4) + '" text-anchor="middle" font-size="11" fill="#7A6E5C">implied cap</text>' +
+    '<text x="12" y="' + midY.toFixed(1) + '" text-anchor="middle" font-size="11" fill="#7A6E5C" transform="rotate(-90 12 ' + midY.toFixed(1) + ')">cap that trades</text>' +
     '</svg>' +
     '<div class="note">Oxblood line: priced exactly at the curve; the shaded band is the walk-forward P25–P75 residual envelope. Ring: ' + esc(r.slug) + ' plots on the line at ' + usd(r.value_usd) + ' — the curve value, no cap yet. Dots above it trade at a premium to the curve; the far ones are bridges.</div></div>';
 }
@@ -707,7 +763,8 @@ function traceRows(r) {
       row('days-no-token quartile ' + (t.age_bin + 1), 'fitted', sgn(t.age_b), 'cut ' + (cut == null ? '—' : cut + ' d') + ' · n ' + ageN + ' peers'),
   ];
   const b = [
-    row('7-day growth sign', 'fitted', sgn(t.growth_b), adm('7-day growth sign') + ' · inside fit, zero on this row'),
+    row('7-day growth · ' + growthPos(r), 'two columns · flag above category median + change ÷ 100',
+      sgn(t.growth_b), adm('7-day growth (category-relative)')),
     row('category · ' + esc(r.category || 'none'), 'fitted', sgn(t.cat_b), 'fitted category, ' + ROWS.filter((x) => x.category === r.category).length + ' board rows'),
     row('chain membership', 'fitted', sgn(t.chain_b), 'chain ' + esc((r.chains || []).join(' · ') || 'none') + ' · ' + adm('chain membership')),
     row('TVL percentile', 'chain + category + age columns, summed', sgn(pct), 'admitted on both folds · ' + sgn(t.chain_pct_b) + ' / ' + sgn(t.cat_pct_b) + ' / ' + sgn(t.age_pct_b)),
@@ -720,7 +777,7 @@ function traceRows(r) {
 }
 function tracePanel(r) {
   return '<div class="panel"><h3>Worked trace <span>snapshot → rank, every printed term and its evidence</span></h3>' + traceRows(r) +
-    '<div class="note">Tested, not used: growth bins, chain count, continuous growth, dated-only refit, κ/λ = 20 shrinkage, the Risk-Curators offset, Platt and isotonic recalibration — each failed the dual-fold bar (both Brier and two-fold RMSE ≥ 0.001 better). The shipped logit carries the twelve terms printed above — intercept, TVL bin, watchlist, undated flag, age bin, growth, category, chain, three percentiles and the placebo column — and nothing else.</div></div>';
+    '<div class="note">Tested, not used: growth bins, chain count, continuous growth, dated-only refit, κ/λ = 20 shrinkage, the Risk-Curators offset, Platt and isotonic recalibration — each failed the dual-fold bar (both Brier and two-fold RMSE ≥ 0.001 better). The shipped logit carries thirteen fitted columns in the twelve terms printed above — intercept, TVL bin, watchlist, undated flag, age bin, the two growth columns, category, chain, three percentiles and the placebo column — and nothing else.</div></div>';
 }
 function sensPanel(r, e) {
   const deps = [2500, 5000, 10000, 20000];
@@ -737,6 +794,28 @@ function sensPanel(r, e) {
     '<div class="cost"><span>Break-even at $' + (S.cap / 1000) + 'k <b>' + pct(be, 2) + '</b></span><span>at $' + (2 * S.cap / 1000) + 'k <b>' + pct(be / 2, 2) + '</b></span>' +
     '<span>Gas <b>$' + e.fees.toFixed(2) + '</b></span><span>Carry <b>$' + e.carry.toFixed(2) + '</b></span><span>A hurdle <b>$' + (F.hurdle_per_hour * e.hours).toFixed(2) + '</b></span>' +
     '<span>$2.5k needs <b>' + pct(2 * r2(be * 100) / 100, 2) + '</b></span></div></div>';
+}
+/* C3 — one signal moved at a time, everything else at its snapshot value, re-scored through the shipped
+   model (lib/model.ts writes r.sens): implied value, and the move against the base row */
+function signalSensPanel(r, e) {
+  const s = r.sens, base = r.implied_value_usd;
+  const dv = (v) => (v / base - 1) * 100;
+  const cell = (v) => v == null ? '<td class="zero">—</td>' :
+    '<td>' + usd(v) + '<small class="' + (v >= base ? 'pos' : 'neg') + '">' + (dv(v) >= 0 ? '+' : '−') + Math.abs(dv(v)).toFixed(1) + '%</small></td>';
+  const rows = [
+    ['7-day growth', chg((r.change_7d == null ? 0 : r.change_7d) - 10), s.growth[0], chg((r.change_7d == null ? 0 : r.change_7d) + 10), s.growth[1]],
+    ['TVL', '×0.90', s.tvl[0], '×1.10', s.tvl[1]],
+    ['no-token age', r.age_days == null ? '—' : (r.age_days - 90) + ' d', s.age ? s.age[0] : null,
+      r.age_days == null ? '—' : (r.age_days + 90) + ' d', s.age ? s.age[1] : null],
+  ];
+  return '<div class="panel sigsens"><h3>Sensitivity <span>implied value with one signal moved, the other two held</span></h3>' +
+    '<table class="grid sigsens"><thead><tr><th class="left">Signal</th><th>lower</th><th>implied</th><th>higher</th><th>implied</th></tr></thead><tbody>' +
+    rows.map((x) => '<tr><td class="left">' + x[0] + '</td><td class="zero">' + x[1] + '</td>' + cell(x[2]) +
+      '<td class="zero">' + x[3] + '</td>' + cell(x[4]) + '</tr>').join('') +
+    '</tbody></table>' +
+    '<div class="note">Base ' + usd(base) + ' at rank #' + r.rank + '; every cell is this row re-scored by the shipped model, not a re-derivation in the page — TVL through the value curve, growth and age through their odds columns. ' +
+    (r.age_days == null ? 'This row has no listing date, so age has nothing to move. ' : '') +
+    'The exit trigger and the KILL rule below do not move with these numbers.</div></div>';
 }
 function triggerPanel(r, e) {
   const be = beAt(r, e, F.hurdle_per_hour);
@@ -783,9 +862,9 @@ function renderDetail() {
     /* three columns, one row: the walk keeps its full chain on the left and middle, and the farm
        economics — plan, carry bridge, sensitivity grid, exit rules — sits in the right column, above the fold */
     '<div class="drow w3">' +
-      '<div class="wcol">' + figValuePanel(r) + valueTerms() + peersPanel(r) + '</div>' +
+      '<div class="wcol">' + figValuePanel(r) + signalPanel(r) + valueTerms() + peersPanel(r) + '</div>' +
       '<div class="wcol">' + figOddsPanel(r) + oddsTerms() + sensPanel(r, e) + scoreStrip() + '</div>' +
-      '<div class="wcol">' + farmPanel(r, e) + triggerPanel(r, e) + curvePanel(r) + '</div>' +
+      '<div class="wcol">' + farmPanel(r, e) + signalSensPanel(r, e) + triggerPanel(r, e) + curvePanel(r) + '</div>' +
     '</div>' +
     '<div class="drow c">' + breakEvenPanel(r, e) + gasPanel(r) + '</div>' +
     '<div class="mt">' + proof3(r) + '</div>' +
@@ -958,7 +1037,7 @@ function oddsAdmissionPanel() {
       '</td><td>' + (a.verdict === 'reference' ? '—' : (a.deltaBrier >= 0 ? '+' : '') + a.deltaBrier.toFixed(4)) + '</td><td>' + a.rmse.toFixed(4) +
       '</td><td>' + (a.verdict === 'reference' ? '—' : (a.deltaRmse >= 0 ? '+' : '') + a.deltaRmse.toFixed(4)) + '</td><td>' + verdictTag(a.verdict) + '</td></tr>').join('') +
     '</tbody></table>' +
-    '<div class="note">Same rule as the value model: a block must lower both errors by ' + O.placebo.bar + '. TVL quintiles are the reference; age, growth sign, category and chain membership were admitted in that order; chain count and the placebo were refused.</div>' +
+    '<div class="note">Same rule as the value model: a block must lower both errors by ' + O.placebo.bar + '. TVL quintiles are the reference; watchlist, the undated flag, age quartiles, category, chain membership and the TVL percentile block were admitted in that order, then 7-day growth (category-relative) was fitted on top of them; chain count and the placebo were refused.</div>' +
     '<div class="rule"><b>Placebo rejected.</b> Δ Brier ' + (O.placebo.deltaBrier >= 0 ? '+' : '') + O.placebo.deltaBrier.toFixed(4) + ' and Δ RMSE ' +
     (O.placebo.deltaRmse >= 0 ? '+' : '') + O.placebo.deltaRmse.toFixed(4) + ' against the ' + O.placebo.bar + ' bar.</div>' +
     '<div class="rule"><b>Hedge re-test.</b> ' + esc(O.hedge.verdict) + ': the TVL-quintile-only blend was scored on the identical nested 5-fold split, λ ' +

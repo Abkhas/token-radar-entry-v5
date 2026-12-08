@@ -141,7 +141,7 @@ export interface OddsModel {
   offList: { brier: number; auc: number; n: number };
   // sorted reference populations behind the percentile columns, kept with the model so a
   // re-score outside the build reproduces the same three terms
-  pct: { chain: Record<string, number[]>; cat: Record<string, number[]>; age: Record<string, number[]> };
+  pct: { chain: Record<string, number[]>; cat: Record<string, number[]>; age: Record<string, number[]>; growth: Record<string, number> };
   placebo: { deltaBrier: number; deltaRmse: number; bar: number; verdict: 'admitted' | 'rejected' };
   hedge: OddsHedge;
   note: string;
@@ -161,6 +161,11 @@ export interface RowTerms {
   cat_b: number; chain_b: number; placebo_b: number;
   logit: number;
 }
+export interface Sens {
+  growth: [number, number];
+  tvl: [number, number];
+  age: [number, number] | null;
+}
 export interface Row extends Protocol {
   rank: number;
   age_days: number | null;
@@ -168,6 +173,7 @@ export interface Row extends Protocol {
   odds: number;
   implied_value_usd: number;
   terms: RowTerms;
+  sens: Sens;
   farm_steps: string[];
   farm_tx: number[];
   farm_gas_usd: number[];
@@ -196,6 +202,7 @@ export interface RadarRow {
   tvl_usd: number; change_7d: number | null; mcap_usd: number | null; listed_at: string | null;
   age_days: number | null; value_usd: number; odds: number; implied_value_usd: number;
   terms: RowTerms;
+  sens: Sens;
   farm_steps: string[]; farm_tx: number[]; farm_gas_usd: number[]; farm_tier: 'Farm now' | 'Marginal' | 'Skip';
   farm_ticket_usd: number; farm_hold_days: number; farm_weeks: number;
   farm_gross_usd: number; farm_fees_usd: number; farm_hours: number; net_per_hour: number;
@@ -890,7 +897,7 @@ type OddsBlock =
   | 'tvl' | 'watch' | 'undated' | 'age' | 'growth' | 'chains' | 'percentile'
   | 'category' | 'membership' | 'placebo';
 const ODDS_BLOCK_ORDER: OddsBlock[] = [
-  'tvl', 'watch', 'undated', 'age', 'growth', 'chains', 'category', 'membership', 'percentile', 'placebo',
+  'tvl', 'watch', 'undated', 'age', 'growth', 'percentile', 'chains', 'category', 'membership', 'placebo',
 ];
 
 interface OddsSpec {
@@ -901,6 +908,9 @@ interface OddsSpec {
   chainTvl: Map<string, number[]>;
   catTvl: Map<string, number[]>;
   catAge: Map<string, number[]>;
+  // median 7-day change of each category: the growth column is read against the row's own
+  // category, so "growing" means growing faster than its peers, not faster than zero
+  catGrowth: Map<string, number>;
 }
 
 function binOf(cuts: number[], v: number): number {
@@ -922,7 +932,7 @@ function shareAtOrBelow(sorted: number[], v: number): number {
 
 function oddsFeatures(
   p: Protocol, asOf: string, spec: OddsSpec, active: Set<OddsBlock>,
-  growthMode: 'sign' | 'cont' = 'sign',
+  growthMode: 'sign' | 'cont' | 'cat' = 'cat',
 ): number[] {
   const x: number[] = [1];
   if (active.has('tvl')) {
@@ -937,9 +947,13 @@ function oddsFeatures(
     for (let q = 0; q <= spec.ageCuts.length; q++) x.push(bin === q ? 1 : 0);
   }
   if (active.has('growth')) {
-    const g = p.change_7d ?? 0;
-    if (growthMode === 'cont') x.push(Math.max(-1, Math.min(1, g / 10)));
-    else x.push(g > 0 ? 1 : 0, g < 0 ? 1 : 0);
+    /* winsorized at ±150%: three rows print a weekly change above that (one at +4,448%), and an unclipped
+       level turns a single snapshot glitch into a −19-logit term that zeroes that row's launch odds */
+    const raw = p.change_7d ?? 0;
+    const g = Math.max(-150, Math.min(150, raw));
+    if (growthMode === 'cont') x.push(Math.max(-1, Math.min(1, raw / 10)));
+    else if (growthMode === 'cat') x.push(raw > (spec.catGrowth.get(p.category ?? '') ?? 0) ? 1 : 0, g / 100);
+    else x.push(raw > 0 ? 1 : 0, raw < 0 ? 1 : 0);
   }
   if (active.has('percentile')) {
     const lg = Math.log(p.tvl_usd + 1);
@@ -963,9 +977,9 @@ function oddsNames(spec: OddsSpec, active: Set<OddsBlock>): string[] {
   if (active.has('watch')) names.push('watchlist');
   if (active.has('undated')) names.push('undated');
   if (active.has('age')) for (let q = 0; q <= spec.ageCuts.length; q++) names.push(`age_q${q + 1}`);
-  if (active.has('growth')) names.push('growth_up', 'growth_down');
-  if (active.has('chains')) names.push('chain_count');
+  if (active.has('growth')) names.push('growth_above_cat', 'growth_level');
   if (active.has('percentile')) names.push('chain_pct', 'cat_pct', 'cat_age_pct');
+  if (active.has('chains')) names.push('chain_count');
   if (active.has('category')) for (const c of spec.cats) names.push(`cat:${c}`);
   if (active.has('membership')) for (const c of spec.chainNames) names.push(`chain:${c}`);
   if (active.has('placebo')) names.push('placebo');
@@ -974,7 +988,7 @@ function oddsNames(spec: OddsSpec, active: Set<OddsBlock>): string[] {
 
 // column width of each block in the design, so a coefficient can be attributed to the block
 // that produced it without hand-indexing beta
-function oddsWidth(key: OddsBlock, spec: OddsSpec, growthMode: 'sign' | 'cont' = 'sign'): number {
+function oddsWidth(key: OddsBlock, spec: OddsSpec, growthMode: 'sign' | 'cont' | 'cat' = 'cat'): number {
   switch (key) {
     case 'tvl': return spec.tvlCuts.length + 1;
     case 'watch': case 'undated': case 'chains': case 'placebo': return 1;
@@ -988,7 +1002,7 @@ function oddsWidth(key: OddsBlock, spec: OddsSpec, growthMode: 'sign' | 'cont' =
 
 function oddsBreakdown(
   p: Protocol, asOf: string, spec: OddsSpec, active: Set<OddsBlock>, beta: number[],
-  growthMode: 'sign' | 'cont' = 'sign',
+  growthMode: 'sign' | 'cont' | 'cat' = 'cat',
 ): { blocks: Record<OddsBlock, number>; x: number[] } {
   const x = oddsFeatures(p, asOf, spec, active, growthMode);
   const blocks: Record<OddsBlock, number> = {
@@ -1091,7 +1105,7 @@ function fitOdds(snapshot: Snapshot): OddsModel {
     cats: valueCats(rows),
     chainNames: chainNames(rows),
     watch: new Set(snapshot.watchlist),
-    chainTvl: new Map(), catTvl: new Map(), catAge: new Map(),
+    chainTvl: new Map(), catTvl: new Map(), catAge: new Map(), catGrowth: new Map(),
   };
   // the percentile tables are built from the fitted population and only read at scoring time
   for (const p of rows) {
@@ -1102,6 +1116,15 @@ function fitOdds(snapshot: Snapshot): OddsModel {
     if (age !== null) put(spec.catAge, p.category ?? '', age);
   }
   for (const m of [spec.chainTvl, spec.catTvl, spec.catAge]) for (const a of m.values()) a.sort((x, y) => x - y);
+  // category medians of 7-day growth, read by the growth block's first column
+  const growthByCat = new Map<string, number[]>();
+  for (const p of rows) {
+    const k = p.category ?? '';
+    const a = growthByCat.get(k) ?? [];
+    a.push(p.change_7d ?? 0);
+    growthByCat.set(k, a);
+  }
+  for (const [k, a] of growthByCat) spec.catGrowth.set(k, pct(a, 0.5));
 
   const full = new Set<OddsBlock>(['tvl', 'watch', 'undated', 'age', 'growth', 'chains', 'category', 'membership', 'percentile', 'placebo']);
   const XFull = rows.map(p => oddsFeatures(p, snapshot.as_of, spec, full));
@@ -1116,11 +1139,11 @@ function fitOdds(snapshot: Snapshot): OddsModel {
     { key: 'watch', term: 'watchlist membership', detail: `one column for the ${snapshot.watchlist.length} curated watchlist slugs, disclosed as a prior` },
     { key: 'undated', term: 'undated flag', detail: 'one column for protocols with no listing date' },
     { key: 'age', term: 'days-no-token quartile', detail: '4 bins on days since listing, unknown age at 365 days' },
-    { key: 'growth', term: '7-day growth sign', detail: 'two dummies: up or down over 7 days' },
     { key: 'chains', term: 'chain count', detail: 'number of chains, one linear column' },
     { key: 'category', term: 'category', detail: `one-hot for ${spec.cats.length} categories with at least ${VALUE_CATS_MIN} protocols` },
     { key: 'membership', term: 'chain membership', detail: `one-hot for the ${spec.chainNames.length} most common chains` },
     { key: 'percentile', term: 'TVL percentile', detail: '3 columns: ln(TVL) share at or below the row, inside its chain, its category and its category-age band' },
+    { key: 'growth', term: '7-day growth (category-relative)', detail: 'two columns: above the category median 7-day change, and the change itself over 100' },
     { key: 'placebo', term: 'placebo (FNV-1a)', detail: 'hash of the slug, centred, independent of every recorded field' },
   ];
   const active = new Set<OddsBlock>();
@@ -1351,6 +1374,7 @@ function fitOdds(snapshot: Snapshot): OddsModel {
       chain: Object.fromEntries(spec.chainTvl),
       cat: Object.fromEntries(spec.catTvl),
       age: Object.fromEntries(spec.catAge),
+      growth: Object.fromEntries(spec.catGrowth),
     },
     placebo: {
       deltaBrier: placeboRow.deltaBrier, deltaRmse: placeboRow.deltaRmse, bar: MODEL.min_gain,
@@ -1382,6 +1406,7 @@ function scoreWith(p: Protocol, asOf: string, value: ValueModel, odds: OddsModel
     chainTvl: new Map(Object.entries(odds.pct.chain)),
     catTvl: new Map(Object.entries(odds.pct.cat)),
     catAge: new Map(Object.entries(odds.pct.age)),
+    catGrowth: new Map(Object.entries(odds.pct.growth)),
   };
   const active = new Set<OddsBlock>();
   for (const name of odds.names) {
@@ -1389,7 +1414,7 @@ function scoreWith(p: Protocol, asOf: string, value: ValueModel, odds: OddsModel
     else if (name === 'watchlist') active.add('watch');
     else if (name === 'undated') active.add('undated');
     else if (name.startsWith('age_q')) active.add('age');
-    else if (name === 'growth_up') active.add('growth');
+    else if (name === 'growth_above_cat' || name === 'growth_up') active.add('growth');
     else if (name === 'chain_count') active.add('chains');
     else if (name === 'chain_pct') active.add('percentile');
     else if (name.startsWith('cat:')) active.add('category');
@@ -1609,6 +1634,22 @@ export function buildBoard(snapshot: Snapshot, value: ValueModel, odds: OddsMode
     .slice(0, 160);
   for (const p of early) chosen.set(p.slug, p);
   const scored = [...chosen.values()].map(p => ({ p, ...scoreWith(p, snapshot.as_of, value, odds) }));
+  /* one-parameter perturbations of the three signals, scored through the shipped model: implied value
+     at 7-day change ∓10 pp, TVL ∓10 %, and a listing date ∓90 days (null for an undated row) */
+  const sensOf = (p: Protocol): Sens => {
+    const vary = (fn: (q: Protocol) => void): number => {
+      const q: Protocol = { ...p };
+      fn(q);
+      return scoreWith(q, snapshot.as_of, value, odds).implied;
+    };
+    const g = p.change_7d ?? 0;
+    const shift = (days: number) => new Date(Date.parse(p.listed_at!) + days * DAY).toISOString().slice(0, 10);
+    return {
+      growth: [vary(q => { q.change_7d = g - 10; }), vary(q => { q.change_7d = g + 10; })],
+      tvl: [vary(q => { q.tvl_usd = p.tvl_usd * 0.9; }), vary(q => { q.tvl_usd = p.tvl_usd * 1.1; })],
+      age: p.listed_at ? [vary(q => { q.listed_at = shift(90); }), vary(q => { q.listed_at = shift(-90); })] : null,
+    };
+  };
   scored.sort((a, b) => b.implied - a.implied || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
   const bands = buildBands(scored.map(s => ({ p: s.p, implied: s.implied })));
   return scored.map(({ p, age, value: v, odds: o, implied, terms }, i) => {
@@ -1616,7 +1657,7 @@ export function buildBoard(snapshot: Snapshot, value: ValueModel, odds: OddsMode
     const band = bands.get(p.slug)!;
     return {
       ...p, rank: i + 1, age_days: age,
-      value_usd: v, odds: o, implied_value_usd: implied, terms,
+      value_usd: v, odds: o, implied_value_usd: implied, terms, sens: sensOf(p),
       farm_steps: farm.steps, farm_tx: farm.tx, farm_gas_usd: farm.gas, farm_tier: farm.tier,
       farm_ticket_usd: FARM.ticket_usd, farm_hold_days: farm.holdDays,
       farm_weeks: farm.weeks, farm_gross_usd: farm.gross, farm_fees_usd: farm.fees,
@@ -1698,6 +1739,7 @@ export function radarRow(row: Row): RadarRow {
     tvl_usd: row.tvl_usd, change_7d: row.change_7d, mcap_usd: row.mcap_usd,
     listed_at: row.listed_at, age_days: row.age_days,
     value_usd: row.value_usd, odds: row.odds, implied_value_usd: row.implied_value_usd, terms: row.terms,
+    sens: row.sens,
     farm_steps: row.farm_steps, farm_tx: row.farm_tx, farm_gas_usd: row.farm_gas_usd, farm_tier: row.farm_tier,
     farm_ticket_usd: row.farm_ticket_usd, farm_hold_days: row.farm_hold_days,
     farm_weeks: row.farm_weeks, farm_gross_usd: row.farm_gross_usd, farm_fees_usd: row.farm_fees_usd,

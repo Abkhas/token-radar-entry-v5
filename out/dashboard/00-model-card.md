@@ -65,11 +65,11 @@ category offsets · κ 20 · same two-fold and walk-forward folds, shrink n/(n+2
 
 ## Odds model
 
-**headline, watchlist term in the model: Brier 0.1750 · AUC 0.8139**
-**off-list figure, watchlist column dropped: Brier 0.1872 · AUC 0.7875 (n=758)**
-target AUC 0.83 not met — measured ceiling 0.8139 on the 10 published fields; the gap is printed rather than closed by tuning on the held-out folds.
+**headline, watchlist term in the model: Brier 0.1730 · AUC 0.8179**
+**off-list figure, watchlist column dropped: Brier 0.1850 · AUC 0.7920 (n=758)**
+target AUC 0.83 not met — measured ceiling 0.8179 on the 10 published fields; the gap is printed rather than closed by tuning on the held-out folds.
 label: launch odds — protocol has a traded token at the snapshot · base rate 54.88% · base Brier 0.2476
-nested CV Brier 0.1750 · AUC 0.8139 · 55 columns · ridge L2 fixed at 3 before the folds · two-fold RMSE 0.4281
+nested CV Brier 0.1730 · AUC 0.8179 · 57 columns · ridge L2 fixed at 3 before the folds · two-fold RMSE 0.4259
 ridge: the 0.003-10 sweep moved nested Brier between 0.1750 and 0.1857, so the strength is fixed at 3 and not re-chosen inside the folds.
 odds = sigmoid(theta · x) — the fitted logit is printed on every board row beside the odds it implies.
 
@@ -80,31 +80,31 @@ TVL quintile               6   0.2483        —   0.4964        —  reference
 watchlist membership       7   0.2300  -0.0183   0.4796  -0.0168  admitted
 undated flag               8   0.2226  -0.0074   0.4719  -0.0077  admitted
 days-no-token quartile    12   0.2020  -0.0206   0.4519  -0.0201  admitted
-7-day growth sign         14   0.2025  +0.0005   0.4527  +0.0008  rejected
 chain count               13   0.2044  +0.0025   0.4518  -0.0001  rejected
 category                  40   0.1813  -0.0207   0.4372  -0.0147  admitted
 chain membership          52   0.1766  -0.0046   0.4292  -0.0079  admitted
 TVL percentile            55   0.1750  -0.0016   0.4281  -0.0011  admitted
-placebo (FNV-1a)          56   0.1753  +0.0003   0.4283  +0.0002  rejected
+7-day growth (category-relative)  57   0.1730  -0.0020   0.4259  -0.0022  admitted
+placebo (FNV-1a)          58   0.1732  +0.0002   0.4259  +0.0000  rejected
 
-placebo: delta Brier +0.0003, delta RMSE +0.0002 -> rejected
+placebo: delta Brier +0.0002, delta RMSE +0.0000 -> rejected
 
 
 ### Calibration and ablation tests — nested, identical held-out rows
 
-off-list (watchlist column dropped) · Brier 0.1872 (+0.0121) · AUC 0.7875 (-0.0264) -> tested
-dated-only fit · Brier 0.1837 (+0.0086) · AUC 0.7983 (-0.0156) -> tested
-continuous 7-day growth · Brier 0.1750 (+0.0000) · AUC 0.8139 (+0.0000) -> rejected
-chain membership dropped, watchlist kept · Brier 0.1792 (+0.0042) · AUC 0.8077 (-0.0063) -> rejected
-Platt scaling · Brier 0.1742 (-0.0008) · AUC 0.8145 (+0.0006) -> rejected
-isotonic calibration · Brier 0.1778 (+0.0028) · AUC 0.8082 (-0.0057) -> rejected
+off-list (watchlist column dropped) · Brier 0.1850 (+0.0120) · AUC 0.7920 (-0.0259) -> tested
+dated-only fit · Brier 0.1800 (+0.0070) · AUC 0.8070 (-0.0109) -> tested
+continuous 7-day growth · Brier 0.1723 (-0.0007) · AUC 0.8195 (+0.0016) -> rejected
+chain membership dropped, watchlist kept · Brier 0.1780 (+0.0050) · AUC 0.8102 (-0.0077) -> rejected
+Platt scaling · Brier 0.1721 (-0.0010) · AUC 0.8182 (+0.0003) -> rejected
+isotonic calibration · Brier 0.1733 (+0.0002) · AUC 0.8182 (+0.0003) -> rejected
 
-hedge re-test: lambda 0 averaging the fitted logit with the TVL quintile only logit, chosen on the inner folds of the same nested 5-fold split -> Brier 0.1750 (+0.0000), AUC 0.814 (+0.0000) -> rejected; the shipped odds are the unhedged fit.
+hedge re-test: lambda 0 averaging the fitted logit with the TVL quintile only logit, chosen on the inner folds of the same nested 5-fold split -> Brier 0.1730 (+0.0000), AUC 0.818 (+0.0000) -> rejected; the shipped odds are the unhedged fit.
 
 ## Walk verification
 
 198 rows, max delta value 0, max delta odds 0, max delta implied 0
-rank 1 bitfi-basis: $27.85M value x 0.866 odds = $24.12M implied
+rank 1 bitfi-basis: $27.85M value x 0.8882 odds = $24.74M implied
 
 spot check (run from the repo root after a build):
 
