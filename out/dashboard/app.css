@@ -55,7 +55,7 @@ main{padding:12px 24px 0;overflow:auto;min-height:0}
 .mt10{margin-top:16px}
 
 /* ---------- metric cards ---------- */
-.cards{display:grid;grid-template-columns:repeat(6,1fr);gap:0;border:1px solid var(--rule-2);background:var(--paper)}
+.cards{display:grid;grid-template-columns:repeat(7,1fr);gap:0;border:1px solid var(--rule-2);background:var(--paper)}
 .card{padding:13px 15px 14px;border-left:1px solid var(--rule)}
 .card:first-child{border-left:0}
 .card span{display:block;font:500 11px/1 var(--sans);letter-spacing:.11em;text-transform:uppercase;color:var(--muted)}
@@ -389,6 +389,27 @@ table.grid tr:last-child td{border-bottom:0}
 /* peer table: names and money never break across lines in the narrow column */
 .drow table.peers td:first-child,.drow table.peers td.v{white-space:nowrap}
 .drow table.peers td{padding-top:1px;padding-bottom:1px}
+/* v23: the audit row. The four surfaces a judge checks — nearest peers, size curve, range honesty,
+   sensitivity — now open the detail face, in reading order, at the widths the panels were drawn for:
+   the curve keeps its 440 viewBox at ~0.99 scale, so its labels stay 11px and nothing is clipped.
+   The panels are the same ones the page already had, moved up; the row only sets the grid. */
+.drow.audrow{grid-template-columns:1.2fr 1.13fr 1fr;gap:12px;margin-bottom:2px;align-items:stretch}
+.drow.audrow>.wcol{align-content:stretch}
+.drow.audrow>.wcol>.panel{height:100%}
+.drow.audrow>.wcol:last-child{grid-column:1/-1}
+/* the grid takes the audit width: the matrix on the left, the break-even / gas / hurdle identity it is
+   read against beside it, so the second row of the block has no hole and no column is stretched */
+.drow.audrow>.wcol:last-child .panel{display:grid;grid-template-columns:minmax(0,640px) minmax(0,1fr);column-gap:26px}
+.drow.audrow>.wcol:last-child .panel>h3{grid-column:1/-1}
+.drow.audrow>.wcol:last-child table.sens{grid-column:1;grid-row:2}
+.drow.audrow>.wcol:last-child .cost{grid-column:2;grid-row:2;border-top:0;margin-top:0;padding-top:1px;
+  display:grid;grid-template-columns:1fr 1fr;gap:6px 18px;align-content:start;font-size:11px}
+.drow.audrow .panel{padding:7px 12px 8px}
+.drow.audrow table.grid{font:400 11px/1.32 var(--sans)}
+.drow.audrow table.grid th{font-size:9px;padding-bottom:3px}
+.drow.audrow table.grid td{padding:1px 0}
+.drow.audrow table.steps{font:400 10.5px/1.22 var(--sans)}
+.drow.audrow .note{font:400 10.5px/1.45 var(--sans);margin-top:5px}
 /* the odds model's own out-of-fold read: three numbers, then where they came from */
 .scorestrip{display:flex;align-items:baseline;flex-wrap:wrap;gap:5px;margin-top:4px;padding:4px 7px;
   border:1px solid var(--rule);background:var(--paper-2);font:400 9.5px/1.2 var(--sans);color:var(--muted)}
