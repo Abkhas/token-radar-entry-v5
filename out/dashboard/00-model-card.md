@@ -4,12 +4,15 @@ snapshot 2026-11-14 · 758 protocols · 198 ranked · 416 live · 144 set aside
 
 The dashboard renders every number below; this file is the same evidence as text so it can be read without a browser.
 
+**days-no-token: UNKNOWN** — 7 of 198 ranked protocols carry no listing date in the snapshot (32 of 119 priced rows). UNKNOWN is never imputed: the value model is fitted on the 87 dated priced rows only, each undated row is ranked on the rest of its signal and priced on the undated flag, and the dashboard detail head and this card print "days-no-token: UNKNOWN" instead of a median age.
+
 ## Value model
 
 ln(market cap) = 9.6570 + 0.3649 · ln(TVL + 1) + offset[category]   n = 87 dated priced protocols, ridge L2 1e-8
 in-sample RMSE 1.8131 · two-fold RMSE 1.9369 · walk-forward RMSE 1.9077
 bands from walk-forward residual quantiles: p10 x0.1014 p25 x0.3737 p50 x1.2388 p75 x3.1698 p90 x8.8440
-stated 50 / 80 · measured in-sample 51.7 / 82.8 · two-fold 48.3 / 80.5 · walk-forward 50 / 80 (n=5266)
+stated 50 / 80 · measured in-sample 51.7 / 82.8 · two-fold 48.3 / 80.5 · cross-fitted walk-forward 47.6 / 76.4 (n=5266 held-out rows)
+the cross-fit is the honest number: bands fitted on each refit's training rows, coverage counted on its held-out rows. The band is narrower than stated at the 80% level, and the dashboard prints this measured pair, not a clean 80.
 bootstrap 200 refits: a 9.6570 +/- 2.1430 [6.3338, 13.0638], b 0.3649 +/- 0.1194 [0.1736, 0.5452], fitted value at median TVL $5.81M to $10.99M
 measured out-of-sample miss: median x2.93, RMSE x6.74, p90 x25.94
 
@@ -105,7 +108,7 @@ rank 1 bitfi-basis: $27.85M value x 0.866 odds = $24.12M implied
 
 spot check (run from the repo root after a build):
 
-node -e "global.window={};require('./out/data.js');const D=window.RADAR,V=D.evidence.value,r=D.rows.find(x=>x.slug==='usdd'),t=r.terms,o=(V.offsets.find(x=>x.category===r.category)||{offset:0}).offset;const v=Math.round(Math.exp(V.a+V.b*Math.log(r.tvl_usd+1)+o)),s=(t.intercept+t.tvl_b+t.watch_b+t.undated_b+t.age_b+t.growth_b+t.cat_b+t.chain_b+t.placebo_b).toFixed(4);console.log(r.slug,'lnTVL',Math.log(r.tvl_usd+1).toFixed(4),'offset',o,'value',v,'terms',s,'logit',t.logit,'odds',r.odds,'implied',r.implied_value_usd,'recheck',Math.round(v*r.odds),'rank',r.rank)"
+node -e "global.window={};require('./out/data.js');const D=window.RADAR,V=D.evidence.value,r=D.rows.find(x=>x.slug==='usdd'),t=r.terms,o=(V.offsets.find(x=>x.category===r.category)||{offset:0}).offset;const v=Math.round(Math.exp(V.a+V.b*Math.log(r.tvl_usd+1)+o)),s=(t.intercept+t.tvl_b+t.watch_b+t.undated_b+t.age_b+t.growth_b+t.cat_b+t.chain_b+t.chain_pct_b+t.cat_pct_b+t.age_pct_b+t.placebo_b).toFixed(4);console.log(r.slug,'lnTVL',Math.log(r.tvl_usd+1).toFixed(4),'offset',o,'value',v,'terms',s,'logit',t.logit,'odds',r.odds,'implied',r.implied_value_usd,'recheck',Math.round(v*r.odds),'rank',r.rank)"
 
 ## Farm economics
 

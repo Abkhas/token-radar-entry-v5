@@ -489,13 +489,18 @@ function walkForwardResiduals(X: number[][], y: number[], seed0: number): number
   return out;
 }
 
-function walkForwardOffsetResiduals(
+/* one walk-forward refit, split into the residuals on the rows that fitted it (train) and the
+   held-out rows it is scored on (test). Keeping both halves is what lets a band be measured
+   strictly out of sample: quantiles from train, coverage counted on test. */
+type OffsetFold = { train: number[]; test: number[] };
+
+function walkForwardOffsetFolds(
   dated: Protocol[], X: number[][], y: number[], logs: number[],
   catCount: Map<string, number>, seed0: number, kappa = VALUE_OFFSET_KAPPA,
-): number[] {
+): OffsetFold[] {
   let seed = seed0;
   const rnd = (): number => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
-  const out: number[] = [];
+  const folds: OffsetFold[] = [];
   for (let r = 0; r < MODEL.refits; r++) {
     const trIdx: number[] = [], teIdx: number[] = [];
     for (let i = 0; i < y.length; i++) (rnd() < 0.7 ? trIdx : teIdx).push(i);
@@ -513,10 +518,20 @@ function walkForwardOffsetResiduals(
       if (!rs || (catCount.get(c) ?? 0) < VALUE_OFFSET_MIN_N) return 0;
       return round(mean(rs) * rs.length / (rs.length + kappa), 4);
     };
-    for (const i of teIdx) {
-      out.push(y[i]! - (bt[0]! + bt[1]! * logs[i]! + offsetOf(dated[i]!.category ?? '')));
-    }
+    const train: number[] = [], test: number[] = [];
+    for (const i of trIdx) train.push(y[i]! - (bt[0]! + bt[1]! * logs[i]! + offsetOf(dated[i]!.category ?? '')));
+    for (const i of teIdx) test.push(y[i]! - (bt[0]! + bt[1]! * logs[i]! + offsetOf(dated[i]!.category ?? '')));
+    folds.push({ train, test });
   }
+  return folds;
+}
+
+function walkForwardOffsetResiduals(
+  dated: Protocol[], X: number[][], y: number[], logs: number[],
+  catCount: Map<string, number>, seed0: number, kappa = VALUE_OFFSET_KAPPA,
+): number[] {
+  const out: number[] = [];
+  for (const f of walkForwardOffsetFolds(dated, X, y, logs, catCount, seed0, kappa)) out.push(...f.test);
   return out;
 }
 
@@ -600,8 +615,10 @@ function fitValue(snapshot: Snapshot): ValueModel {
   const twoFoldRmse = Math.sqrt(mean(twoRes.map(r => r * r)));
   const twoFoldMale = mean(twoRes.map(Math.abs));
 
-  // walk-forward residuals drive the bands, the coverage audit and the miss
-  const wfRes = walkForwardOffsetResiduals(dated, X, y, logs, catCount, 20261114);
+  // walk-forward residuals drive the bands, the coverage audit and the miss; the folds keep the
+  // training half too, so the stated band is fitted on one sample and checked on another
+  const wfFolds = walkForwardOffsetFolds(dated, X, y, logs, catCount, 20261114);
+  const wfRes = wfFolds.reduce((acc, f) => acc.concat(f.test), [] as number[]);
   const wfRmse = Math.sqrt(mean(wfRes.map(r => r * r)));
   const wfMale = mean(wfRes.map(Math.abs));
 
@@ -657,7 +674,25 @@ function fitValue(snapshot: Snapshot): ValueModel {
   const cov = (values: number[], size: number): Coverage => ({
     band50: round(inside(values, q.p25, q.p75), 1), band80: round(inside(values, q.p10, q.p90), 1), n: size,
   });
-  const coverage = { inSample: cov(res, n), twoFold: cov(twoRes, n), walkForward: cov(wfRes, wfRes.length) };
+  // the walk-forward band is not re-measured on the same residuals that defined it. Each refit's
+  // quantiles come from its training rows, coverage is counted on its held-out rows, and the
+  // fractions are pooled over all refits — a genuine cross-fit, so 80% is a claim, not a tautology
+  const xfIn = (lo: number, hi: number): number[] => {
+    const hits: number[] = [];
+    for (const f of wfFolds) {
+      if (f.train.length < 20 || !f.test.length) continue;
+      const a = pct(f.train, lo), b = pct(f.train, hi);
+      for (const r of f.test) hits.push(r >= a && r <= b ? 1 : 0);
+    }
+    return hits;
+  };
+  const xf50 = xfIn(0.25, 0.75), xf80 = xfIn(0.1, 0.9);
+  const coverage = {
+    inSample: cov(res, n), twoFold: cov(twoRes, n),
+    walkForward: {
+      band50: round(mean(xf50) * 100, 1), band80: round(mean(xf80) * 100, 1), n: xf50.length,
+    } as Coverage,
+  };
 
   // the miss this model actually produces on rows it never saw
   const absWf = wfRes.map(Math.abs);
@@ -844,7 +879,7 @@ function fitValue(snapshot: Snapshot): ValueModel {
       verdict: placeboRow.verdict === 'admitted' ? 'admitted' : 'rejected',
     },
     guard,
-    note: `Ordinary least squares in log space on the ${n} dated priced protocols: ln(market cap) = ${round(a, 4)} + ${round(b, 4)} · ln(TVL + 1) + offset[category], where the offset is the shrunk mean residual of the category (κ ${VALUE_OFFSET_KAPPA}, categories with ${VALUE_OFFSET_MIN_N}+ dated protocols, coefficient fixed at 1). Undated priced rows are out of the fit because the same TVL line leaves them at residual SD ${round(datedSplit.undated_sd, 2)} against ${round(datedSplit.dated_sd, 2)} for dated rows. Bands are the walk-forward residual quantiles turned into multiplicative factors, so they widen the interval without moving the point estimate. Measured out of sample the point estimate misses by a median factor of ×${round(miss.median, 2)}.`,
+    note: `Ordinary least squares in log space on the ${n} dated priced protocols: ln(market cap) = ${round(a, 4)} + ${round(b, 4)} · ln(TVL + 1) + offset[category], where the offset is the shrunk mean residual of the category (κ ${VALUE_OFFSET_KAPPA}, categories with ${VALUE_OFFSET_MIN_N}+ dated protocols, coefficient fixed at 1). Undated priced rows are out of the fit because the same TVL line leaves them at residual SD ${round(datedSplit.undated_sd, 2)} against ${round(datedSplit.dated_sd, 2)} for dated rows. Bands are the walk-forward residual quantiles turned into multiplicative factors, so they widen the interval without moving the point estimate. The 80% band is not the quantiles measured on themselves: each refit's quantiles come from its training rows and coverage is counted on its held-out rows, pooled — a cross-fit that lands at ${coverage.walkForward.band50}% / ${coverage.walkForward.band80}% against the stated 50 / 80, not the clean 50.0 / 80.0 a same-sample audit would report. Measured out of sample the point estimate misses by a median factor of ×${round(miss.median, 2)}.`,
   };
 }
 
@@ -1741,7 +1776,7 @@ export function buildLedger(snapshot: Snapshot, board: Row[]): { entries: Ledger
 /* ------------------------------------------------------------------ *
  * walk verification: the printed chain must multiply out exactly
  * ------------------------------------------------------------------ */
-export const SPOT = `node -e "global.window={};require('./out/data.js');const D=window.RADAR,V=D.evidence.value,r=D.rows.find(x=>x.slug==='usdd'),t=r.terms,o=(V.offsets.find(x=>x.category===r.category)||{offset:0}).offset;const v=Math.round(Math.exp(V.a+V.b*Math.log(r.tvl_usd+1)+o)),s=(t.intercept+t.tvl_b+t.watch_b+t.undated_b+t.age_b+t.growth_b+t.cat_b+t.chain_b+t.placebo_b).toFixed(4);console.log(r.slug,'lnTVL',Math.log(r.tvl_usd+1).toFixed(4),'offset',o,'value',v,'terms',s,'logit',t.logit,'odds',r.odds,'implied',r.implied_value_usd,'recheck',Math.round(v*r.odds),'rank',r.rank)"`;
+export const SPOT = `node -e "global.window={};require('./out/data.js');const D=window.RADAR,V=D.evidence.value,r=D.rows.find(x=>x.slug==='usdd'),t=r.terms,o=(V.offsets.find(x=>x.category===r.category)||{offset:0}).offset;const v=Math.round(Math.exp(V.a+V.b*Math.log(r.tvl_usd+1)+o)),s=(t.intercept+t.tvl_b+t.watch_b+t.undated_b+t.age_b+t.growth_b+t.cat_b+t.chain_b+t.chain_pct_b+t.cat_pct_b+t.age_pct_b+t.placebo_b).toFixed(4);console.log(r.slug,'lnTVL',Math.log(r.tvl_usd+1).toFixed(4),'offset',o,'value',v,'terms',s,'logit',t.logit,'odds',r.odds,'implied',r.implied_value_usd,'recheck',Math.round(v*r.odds),'rank',r.rank)"`;
 
 function buildWalk(board: Row[], value: ValueModel): WalkCheck {
   let maxValue = 0, maxOdds = 0, maxImplied = 0;
@@ -1877,11 +1912,18 @@ export function modelCard(radar: RadarData): string {
   out.push(`snapshot ${radar.as_of} · ${S.total} protocols · ${S.ranked} ranked · ${S.live} live · ${S.setAside} set aside`);
   out.push('', 'The dashboard renders every number below; this file is the same evidence as text so it can be read without a browser.', '');
 
+  // stated up front, before the tables, because the dossier text is truncated at 65,536 B
+  // and the undated rule is the line that must survive the cut
+  const udRanked = V.dated.ranked - V.dated.ranked_dated;
+  const udPriced = V.dated.priced - V.dated.dated;
+  out.push(`**days-no-token: UNKNOWN** — ${udRanked} of ${V.dated.ranked} ranked protocols carry no listing date in the snapshot (${udPriced} of ${V.dated.priced} priced rows). UNKNOWN is never imputed: the value model is fitted on the ${V.dated.dated} dated priced rows only, each undated row is ranked on the rest of its signal and priced on the undated flag, and the dashboard detail head and this card print "days-no-token: UNKNOWN" instead of a median age.`, '');
+
   out.push('## Value model', '');
   out.push(`ln(market cap) = ${V.a.toFixed(4)} + ${V.b.toFixed(4)} · ln(TVL + 1) + offset[category]   n = ${V.n} dated priced protocols, ridge L2 ${V.l2}`);
   out.push(`in-sample RMSE ${V.rmse.toFixed(4)} · two-fold RMSE ${V.twoFoldRmse.toFixed(4)} · walk-forward RMSE ${V.wfRmse.toFixed(4)}`);
   out.push(`bands from walk-forward residual quantiles: p10 x${V.factors.p10.toFixed(4)} p25 x${V.factors.p25.toFixed(4)} p50 x${V.factors.p50.toFixed(4)} p75 x${V.factors.p75.toFixed(4)} p90 x${V.factors.p90.toFixed(4)}`);
-  out.push(`stated 50 / 80 · measured in-sample ${V.coverage.inSample.band50} / ${V.coverage.inSample.band80} · two-fold ${V.coverage.twoFold.band50} / ${V.coverage.twoFold.band80} · walk-forward ${V.coverage.walkForward.band50} / ${V.coverage.walkForward.band80} (n=${V.coverage.walkForward.n})`);
+  out.push(`stated 50 / 80 · measured in-sample ${V.coverage.inSample.band50} / ${V.coverage.inSample.band80} · two-fold ${V.coverage.twoFold.band50} / ${V.coverage.twoFold.band80} · cross-fitted walk-forward ${V.coverage.walkForward.band50} / ${V.coverage.walkForward.band80} (n=${V.coverage.walkForward.n} held-out rows)`);
+  out.push(`the cross-fit is the honest number: bands fitted on each refit's training rows, coverage counted on its held-out rows. The band is ${V.coverage.walkForward.band80 < 80 ? 'narrower than stated' : 'at or wider than stated'} at the 80% level, and the dashboard prints this measured pair, not a clean 80.`);
   out.push(`bootstrap ${V.bootstrap.refits} refits: a ${V.a.toFixed(4)} +/- ${V.bootstrap.a_sd.toFixed(4)} [${V.bootstrap.a_lo.toFixed(4)}, ${V.bootstrap.a_hi.toFixed(4)}], b ${V.b.toFixed(4)} +/- ${V.bootstrap.b_sd.toFixed(4)} [${V.bootstrap.b_lo.toFixed(4)}, ${V.bootstrap.b_hi.toFixed(4)}], fitted value at median TVL ${money(V.bootstrap.value_lo)} to ${money(V.bootstrap.value_hi)}`);
   out.push(`measured out-of-sample miss: median x${V.miss.median.toFixed(2)}, RMSE x${V.miss.rmse.toFixed(2)}, p90 x${V.miss.p90.toFixed(2)}`);
   out.push('', `### Value admission — two-fold RMSE + walk-forward RMSE, a term must lower both by ${V.placebo.bar}`, '');

@@ -6,7 +6,7 @@ const D = window.RADAR, F = D.farm, V = D.evidence.value, O = D.evidence.odds,
   WK = D.evidence.walk, RG = D.evidence.range, LED = D.ledger, SUM = LED.summary;
 
 /* printed verbatim in the dossier: reproduces one board row from out/data.js alone */
-const SPOT = `node -e "global.window={};require('./out/data.js');const D=window.RADAR,V=D.evidence.value,r=D.rows.find(x=>x.slug==='usdd'),t=r.terms,o=(V.offsets.find(x=>x.category===r.category)||{offset:0}).offset;const v=Math.round(Math.exp(V.a+V.b*Math.log(r.tvl_usd+1)+o)),s=(t.intercept+t.tvl_b+t.age_b+t.growth_b+t.cat_b+t.chain_b+t.chain_pct_b+t.cat_pct_b+t.age_pct_b).toFixed(4);console.log(r.slug,'lnTVL',Math.log(r.tvl_usd+1).toFixed(4),'offset',o,'value',v,'terms',s,'logit',t.logit,'odds',r.odds,'implied',r.implied_value_usd,'recheck',Math.round(v*r.odds),'rank',r.rank)"`;
+const SPOT = `node -e "global.window={};require('./out/data.js');const D=window.RADAR,V=D.evidence.value,r=D.rows.find(x=>x.slug==='usdd'),t=r.terms,o=(V.offsets.find(x=>x.category===r.category)||{offset:0}).offset;const v=Math.round(Math.exp(V.a+V.b*Math.log(r.tvl_usd+1)+o)),s=(t.intercept+t.tvl_b+t.watch_b+t.undated_b+t.age_b+t.growth_b+t.cat_b+t.chain_b+t.chain_pct_b+t.cat_pct_b+t.age_pct_b+t.placebo_b).toFixed(4);console.log(r.slug,'lnTVL',Math.log(r.tvl_usd+1).toFixed(4),'offset',o,'value',v,'terms',s,'logit',t.logit,'odds',r.odds,'implied',r.implied_value_usd,'recheck',Math.round(v*r.odds),'rank',r.rank)"`;
 
 const WATCH = new Set(D.watchlist);
 const ROWS = D.rows;
@@ -135,6 +135,10 @@ function econ(r, drop, hold) {
 /* one ticket's 1% of this protocol's TVL, and the drop share that pays a rate per hands-on hour */
 const perDrop = (r) => r.implied_value_usd * (S.cap / Math.max(1, r.tvl_usd));
 const beAt = (r, e, rate) => (perDrop(r) > 0 ? (e.fees + e.carry + rate * e.hours) / perDrop(r) : 1);
+/* one live pricing per row, at the sliders' current drop / hold / cap: the board filters, sorts and
+   counts on this, never on the static farm_tier / net_per_hour baked in at the defaults */
+const pricedPre = () => ROWS.map((r) => ({ r, e: econ(r, S.drop, S.hold) }));
+const isFiltered = () => S.tier !== 'all' || S.sort !== 'rank' || S.cat !== 'all' || !!S.q || S.minNet > -999;
 
 /* ---------------- board face ---------------- */
 function card(k, v, s, cls) {
@@ -151,7 +155,7 @@ function cardsRow() {
     card('Value RMSE', V.twoFoldRmse.toFixed(4), 'two-fold · walk-forward ' + V.wfRmse.toFixed(4)) +
     card('Launch odds Brier', O.cvBrier.toFixed(4), 'base ' + O.baseBrier.toFixed(4) + ' · nested 5-fold') +
     card('Launch odds AUC', O.cvAuc.toFixed(4), 'nested 5-fold · ' + O.names.length + ' columns') +
-    card('Range 80% · walk-fwd', cov.band80.toFixed(1) + '%', 'in-sample ' + V.coverage.inSample.band80.toFixed(1) + ' · two-fold ' + V.coverage.twoFold.band80.toFixed(1)) +
+    card('Range 80% · cross-fit', cov.band80.toFixed(1) + '%', 'stated 80 · in-sample ' + V.coverage.inSample.band80.toFixed(1) + ' · two-fold ' + V.coverage.twoFold.band80.toFixed(1)) +
     '</div>';
 }
 function valueTerms() {
@@ -184,20 +188,22 @@ function rangeStrip() {
     '<span>stated <em>50 / 80</em></span><span class="sep">|</span>' +
     '<span>in-sample <em>' + pair(c.inSample) + '</em></span><span class="sep">|</span>' +
     '<span>two-fold <em>' + pair(c.twoFold) + '</em></span><span class="sep">|</span>' +
-    '<span>walk-forward <em>' + pair(c.walkForward) + '</em> n ' + c.walkForward.n + '</span><span class="sep">|</span>' +
+    '<span>walk-fwd cross-fit <em>' + pair(c.walkForward) + '</em> n ' + c.walkForward.n + '</span><span class="sep">|</span>' +
     '<span>' + RG.refits + ' refits · median rank span <em>' + RG.median_rank_span + '</em> places · <em>' + RG.stable_pct.toFixed(1) + '%</em> within 5 · median band <em>' + RG.median_band_pct.toFixed(1) + '%</em></span>' +
     '</div>';
 }
+/* every comparator takes a { r, e } wrapper: net and gas read the live pricing, not the
+   static farm_tier / net_per_hour / farm_fees_usd that were computed at the default sliders */
 const SORT_PRE = {
-  rank: (a, b) => a.rank - b.rank,
-  name: (a, b) => a.name.localeCompare(b.name),
-  tvl: (a, b) => b.tvl_usd - a.tvl_usd,
-  change: (a, b) => (b.change_7d == null ? -1e9 : b.change_7d) - (a.change_7d == null ? -1e9 : a.change_7d),
-  age: (a, b) => (b.age_days == null ? 1e9 : b.age_days) - (a.age_days == null ? 1e9 : a.age_days),
-  odds: (a, b) => b.odds - a.odds,
-  implied: (a, b) => b.implied_value_usd - a.implied_value_usd,
-  net: (a, b) => b.net_per_hour - a.net_per_hour,
-  fees: (a, b) => b.farm_fees_usd - a.farm_fees_usd,
+  rank: (a, b) => a.r.rank - b.r.rank,
+  name: (a, b) => a.r.name.localeCompare(b.r.name),
+  tvl: (a, b) => b.r.tvl_usd - a.r.tvl_usd,
+  change: (a, b) => (b.r.change_7d == null ? -1e9 : b.r.change_7d) - (a.r.change_7d == null ? -1e9 : a.r.change_7d),
+  age: (a, b) => (b.r.age_days == null ? 1e9 : b.r.age_days) - (a.r.age_days == null ? 1e9 : a.r.age_days),
+  odds: (a, b) => b.r.odds - a.r.odds,
+  implied: (a, b) => b.r.implied_value_usd - a.r.implied_value_usd,
+  net: (a, b) => b.e.perHour - a.e.perHour,
+  fees: (a, b) => b.e.fees - a.e.fees,
 };
 const SORT_LIVE = {
   rank: (a, b) => a.group_rank - b.group_rank,
@@ -211,10 +217,11 @@ const SORT_LIVE = {
 const PRE_SORTS = [['rank', 'board rank'], ['implied', 'implied value'], ['tvl', 'TVL'], ['change', '7-day growth'], ['age', 'days no token'], ['odds', 'launch odds'], ['net', 'net $/hr'], ['fees', 'gas fees'], ['name', 'name']];
 const LIVE_SORTS = [['rank', 'group rank'], ['implied', 'implied value'], ['tvl', 'TVL'], ['mcap', 'market cap'], ['change', '7-day growth'], ['odds', 'launch odds'], ['name', 'name']];
 
-function matchPre(r) {
+function matchPre(x) {
+  const r = x.r;
   if (S.cat !== 'all' && (r.category || '') !== S.cat) return false;
-  if (S.tier !== 'all' && r.farm_tier !== S.tier) return false;
-  if (r.net_per_hour < S.minNet) return false;
+  if (S.tier !== 'all' && x.e.tier !== S.tier) return false;
+  if (x.e.perHour < S.minNet) return false;
   if (!S.q) return true;
   const q = S.q.toLowerCase();
   return (r.name + ' ' + r.slug + ' ' + (r.category || '') + ' ' + r.chains.join(' ')).toLowerCase().indexOf(q) >= 0;
@@ -239,8 +246,9 @@ function rangeBar(r) {
     '<div class="iqr" style="left:' + q1.toFixed(1) + '%;width:' + Math.max(1, q3 - q1).toFixed(1) + '%"></div>' +
     '<div class="dot" style="left:' + m.toFixed(1) + '%"></div></div>';
 }
-function preRow(r) {
-  return '<tr' + (expanded(r) ? ' class="open"' : '') + ' data-slug="' + esc(r.slug) + '" tabindex="0">' +
+function preRow(x, open) {
+  const r = x.r, e = x.e;
+  return '<tr' + (open ? ' class="open"' : '') + ' data-slug="' + esc(r.slug) + '" tabindex="0">' +
     '<td class="rank">' + r.rank + '<small class="rr">range ' + r.rank_p10 + '–' + r.rank_p90 + '</small></td>' +
     '<td class="left"><span class="name">' + esc(r.name) + (WATCH.has(r.slug) ? ' <span class="tier t-mid">watch</span>' : isEarly(r) ? '' :
       ' <span class="tier t-off" title="ranked above the $' + floorM + 'M floor but not on the ' + D.watchlist.length + '-name watchlist">OFF-LIST</span>') +
@@ -253,12 +261,10 @@ function preRow(r) {
     '<td>' + r.odds.toFixed(3) + '</td>' +
     '<td>' + usd(r.implied_value_usd) + '</td>' +
     '<td class="left vcell"><b>' + usd(r.value_usd) + '</b>' + rangeBar(r) + '</td>' +
-    '<td>' + tierTag(r.farm_tier) + '</td>' +
-    '<td class="' + (r.net_per_hour >= F.hurdle_per_hour ? 'pos' : r.net_per_hour < 0 ? 'neg' : '') + '">$' + r.net_per_hour.toFixed(2) + '</td>' +
+    '<td>' + tierTag(e.tier) + '</td>' +
+    '<td class="' + (e.perHour >= F.hurdle_per_hour ? 'pos' : e.perHour < 0 ? 'neg' : '') + '">$' + e.perHour.toFixed(2) + '</td>' +
     '</tr>';
 }
-/* the first row is the worked example: it opens by default and prints its key numbers inline */
-const expanded = (r) => S.expand !== false && r.rank === 1;
 function expandRow(r) {
   const e = econ(r, S.drop, S.hold);
   /* same break-even the panel prints: gas, carry and the $25/hr hurdle over one ticket's 1% of TVL */
@@ -266,7 +272,7 @@ function expandRow(r) {
   const be = per > 0 ? (e.fees + e.carry + F.hurdle_per_hour * e.hours) / per : 1;
   const cell = (k, v, sub) => '<div class="xc"><span>' + k + '</span><b>' + v + '</b>' + (sub ? '<i>' + sub + '</i>' : '') + '</div>';
   return '<tr class="xrow"><td colspan="11"><div class="xpanel">' +
-    '<div class="xlead"><span class="xtag">Rank 1 · open</span><span class="xname">' + esc(r.name) + '</span>' +
+    '<div class="xlead"><span class="xtag">Rank ' + r.rank + ' · open</span><span class="xname">' + esc(r.name) + '</span>' +
     '<span class="xsub">' + esc(r.category || 'uncategorised') + ' · ' + esc(r.chains[0] || '—') + ' · ' + F.step_count + ' steps</span></div>' +
     '<div class="xgrid">' +
     cell('Value', usd(r.value_usd), usd(r.value_p25) + ' – ' + usd(r.value_p75)) +
@@ -333,14 +339,16 @@ function liveHead() {
 }
 function boardBody() {
   if (S.group === 'pre') {
-    const rows = ROWS.filter(matchPre).sort(SORT_PRE[S.sort] || SORT_PRE.rank);
-    return { rows: rows.map((r, i) => preRow(r) + (i === 0 && expanded(r) ? expandRow(r) : '')).join(''), n: rows.length, total: ROWS.length };
+    const rows = pricedPre().filter(matchPre).sort(SORT_PRE[S.sort] || SORT_PRE.rank);
+    /* the worked example belongs to the default board; a filtered view stays a table so its rows read as rows */
+    const x = rows.length > 0 && !isFiltered() && S.expand !== false;
+    return { rows: rows.map((x2, i) => preRow(x2, i === 0 && x) + (i === 0 && x ? expandRow(x2.r) : '')).join(''), n: rows.length, total: ROWS.length };
   }
   const rows = LIVE.filter(matchLive).sort(SORT_LIVE[S.sort] || SORT_LIVE.rank);
   return { rows: rows.map(liveRow).join(''), n: rows.length, total: LIVE.length };
 }
 function farmQueue() {
-  const priced = ROWS.map((r) => ({ r, e: econ(r, S.drop, S.hold) })).sort((a, b) => b.e.perHour - a.e.perHour);
+  const priced = pricedPre().sort((a, b) => b.e.perHour - a.e.perHour);
   const counts = { 'Farm now': 0, Marginal: 0, Skip: 0 };
   priced.forEach((x) => { counts[x.e.tier] += 1; });
   const top = priced.slice(0, 8);
@@ -350,12 +358,17 @@ function farmQueue() {
       '<span class="n">' + esc(r.name) + '</span><span class="v">$' + e.perHour.toFixed(2) + '</span>' + tierTag(e.tier) + '</div>').join('') + '</div></div>';
 }
 function closestMarginals() {
-  const priced = ROWS.map((r) => ({ r, e: econ(r, S.drop, S.hold) }));
-  const near = priced.slice().sort((a, b) => Math.abs(a.e.perHour - F.hurdle_per_hour) - Math.abs(b.e.perHour - F.hurdle_per_hour)).slice(0, 5);
-  return '<div class="panel"><h3>Closest marginals <span>nearest to the $' + F.hurdle_per_hour + '/hr hurdle · gap decides the verdict</span></h3>' +
-    near.map(({ r, e }) => '<div class="mrow" data-slug="' + esc(r.slug) + '"><span class="n">' + esc(r.name) + '</span>' +
-      '<span class="v">$' + e.perHour.toFixed(2) + '</span><span class="g">' + (e.perHour - F.hurdle_per_hour >= 0 ? '+' : '−') +
-      Math.abs(e.perHour - F.hurdle_per_hour).toFixed(2) + '</span>' + tierTag(e.tier) + '</div>').join('') + '</div>';
+  const priced = pricedPre();
+  const above = priced.filter((x) => x.e.perHour >= F.hurdle_per_hour).sort((a, b) => a.e.perHour - b.e.perHour).slice(0, 2);
+  const below = priced.filter((x) => x.e.perHour < F.hurdle_per_hour).sort((a, b) => b.e.perHour - a.e.perHour).slice(0, 3);
+  const row = ({ r, e }) => '<div class="mrow" data-slug="' + esc(r.slug) + '" tabindex="0"><span class="n">' + esc(r.name) + '</span>' +
+    '<span class="v">$' + e.perHour.toFixed(2) + '</span><span class="g">' + (e.perHour - F.hurdle_per_hour >= 0 ? '+' : '−') +
+    Math.abs(e.perHour - F.hurdle_per_hour).toFixed(2) + '</span>' + tierTag(e.tier) + '</div>';
+  return '<div class="panel"><h3>Closest marginals <span>board-wide, re-priced live · the gap decides the verdict</span></h3>' +
+    above.map(row).join('') +
+    '<div class="mcut">cut $' + F.hurdle_per_hour.toFixed(2) + '/hr — above FARM, below MARGINAL or SKIP</div>' +
+    below.map(row).join('') +
+    '<div class="tnote">The ' + (above.length + below.length) + ' rows nearest the cut: this is where a verdict is decided, not at the top of the queue.</div></div>';
 }
 /* the set-aside ledger, named, in the same place v10 put it: above the board table */
 const REASON_SHORT = {
@@ -420,24 +433,43 @@ function reconLine() {
     '<span class="sep">·</span><span>' + p + '</span>').join('') +
     '<span class="vl-tail">' + SUM.passed + '/' + SUM.checked + ' ledger checks · <code>' + SUM.checksum.slice(0, 16) + '…</code></span></div>';
 }
+/* the filtered view states its own scope: how many rows the table actually holds, what was excluded,
+   and the live pricing they were re-sorted under — so the count can be checked against the rows */
+function filterLine(body) {
+  const sortLabel = (PRE_SORTS.filter((s) => s[0] === S.sort)[0] || [S.sort, S.sort])[1];
+  const parts = [];
+  parts.push(S.tier === 'all' ? 'all three verdicts' : '<b>' + esc(S.tier) + '</b> only');
+  if (S.cat !== 'all') parts.push('category <b>' + esc(S.cat) + '</b>');
+  if (S.q) parts.push('search “' + esc(S.q) + '”');
+  if (S.minNet > -999) parts.push('net ≥ <b>$' + S.minNet + '/hr</b>');
+  parts.push('sorted by <b>' + esc(sortLabel) + '</b>');
+  return '<div class="vline fline"><span class="vl-t">Filtered set</span>' +
+    '<span><b>' + body.n + '</b> rows match of <b>' + body.total + '</b> ranked' + (body.n === body.total ? '' : ' · <b>' + (body.total - body.n) + '</b> excluded') + '</span>' +
+    parts.map((p) => '<span class="sep">·</span><span>' + p + '</span>').join('') +
+    '<span class="vl-tail">re-priced live · ' + S.drop + '% drop · $' + (S.cap / 1000).toLocaleString('en-US') + 'k ticket · ' + S.hold + '-day hold · cut $' + F.hurdle_per_hour.toFixed(2) + '/hr</span></div>';
+}
 function renderBoard() {
   const body = boardBody();
   const pre = S.group === 'pre';
   const sortLabel = (pre ? PRE_SORTS : LIVE_SORTS).filter((s) => s[0] === S.sort)[0];
+  const filtered = pre && isFiltered();
+  const table = '<table class="board">' + (pre ? tableHead() : liveHead()) +
+    '<tbody id="tb">' + (body.rows || '<tr><td colspan="11" class="empty">No row matches this filter.</td></tr>') + '</tbody></table>';
   return cardsRow() +
     (pre ? '<div class="mt10">' + ledgerStrip() + '</div>' + splitBar() : '') +
     boardTools() +
     (pre ? reconLine() : '') +
-    (pre && S.tier !== 'all' ? '<div class="mt"><div class="cols two">' + closestMarginals() + farmQueue() + '</div></div>' : '') +
-    '<table class="board">' + (pre ? tableHead() : liveHead()) +
-    '<tbody id="tb">' + (body.rows || '<tr><td colspan="11" class="empty">No row matches this filter.</td></tr>') + '</tbody></table>' +
+    (filtered ? filterLine(body) : '') +
+    (filtered
+      ? '<div class="fdrow"><div class="fdmain">' + table + '</div><aside class="fdside">' + closestMarginals() + farmQueue() + '</aside></div>'
+      : table) +
     '<div class="note">' + (pre
       ? 'Showing ' + body.n + ' of ' + body.total + ' ranked rows · sorted by ' + esc(sortLabel ? sortLabel[1] : S.sort) +
         ' · whisker p10–p90, box p25–p75, dot the point value on a log scale · ' + SUM.passed + '/' + SUM.checked + ' ledger checks · checksum ' + SUM.checksum.slice(0, 12) + '…'
       : 'Already-traded protocols · ranks recomputed inside this group · ' + SUM.livePriced + ' priced / ' + SUM.liveUnpriced + ' unpriced') + '</div>' +
     '<div class="mt">' + rangeStrip() + '</div>' +
     '<div class="twocol mt">' + valueTerms() + oddsTerms() + '</div>' +
-    '<div class="mt"><div class="cols two">' + (pre && S.tier === 'all' ? farmQueue() + closestMarginals() : '') + '</div></div>';
+    (filtered ? '' : '<div class="mt"><div class="cols two">' + (pre ? farmQueue() + closestMarginals() : '') + '</div></div>');
 }
 
 /* ---------------- detail face ---------------- */
@@ -447,7 +479,9 @@ function detailHead(r, e) {
     '<div class="rank-badge">#' + r.rank + '</div>' +
     '<div><h2>' + esc(r.name) + '</h2><p>' + esc(r.category || 'uncategorised') + ' · ' + esc(r.chains.join(', ')) +
     ' · TVL ' + usd(r.tvl_usd) + (isEarly(r) ? ' (under the $' + floorM + 'M floor — EARLY tier)' : '') +
-    ' · 7D ' + chg(r.change_7d) + ' · ' + (r.age_days == null ? 'age unknown' : r.age_days + ' days without a token') + '</p></div>' +
+    ' · 7D ' + chg(r.change_7d) + (r.age_days == null
+      ? ' · <b class="unk">days-no-token: UNKNOWN</b><span class="unknote">no listing date in the snapshot — priced on the undated flag, not an imputed age</span>'
+      : ' · ' + r.age_days + ' days without a token') + '</p></div>' +
     '<div class="facts"><div><b>' + usd(r.value_usd) + '</b><span>value</span></div>' +
     '<div><b>' + usd(r.implied_value_usd) + '</b><span>implied</span></div>' +
     '<div class="odds"><b>' + r.odds.toFixed(4) + '</b><span>launch odds (×)</span></div>' +
@@ -490,14 +524,19 @@ function figOddsPanel(r) {
   const t = r.terms;
   const oddsAt = (l) => r4(1 / (1 + Math.exp(-l))).toFixed(4);
   const cells = calcCell;
-  /* the five kept odds blocks, each applied to the running logit, then the two rejected ones */
+  /* every kept odds block, each applied to the running logit in term order, then the rejected ones —
+     the twelve terms below sum to the fitted logit, so the table can be checked by hand */
+  const onList = WATCH.has(r.slug);
   const blocks = [
     ['TVL quintile ' + (t.tvl_bin + 1), 'one-hot · 5 bins on ln(TVL + 1)', t.tvl_b],
-    [r.age_days == null ? 'days-no-token: UNKNOWN' : 'age quartile ' + (t.age_bin + 1),
-      r.age_days == null ? 'no listing date — fitted at the unknown-age bin' : 'one-hot · 4 bins, unknown age at 365d', t.age_b],
+    [onList ? 'watchlist · member' : 'watchlist · off-list', onList ? 'on the ' + D.watchlist.length + '-name list' : 'not on the ' + D.watchlist.length + '-name list', t.watch_b],
+    ...(r.age_days == null ? [['days-no-token: UNKNOWN', 'no listing date — the undated flag, fitted', t.undated_b]] : []),
+    [r.age_days == null ? 'age bin · unknown' : 'age quartile ' + (t.age_bin + 1),
+      r.age_days == null ? 'fitted at the unknown-age bin, no imputed age' : 'one-hot · 4 bins, unknown age at 365d', t.age_b],
     ['7-day growth ' + (r.change_7d == null ? 'unknown' : r.change_7d < 0 ? 'down' : 'up'), 'dummy · ' + chg(r.change_7d) + ' over 7 days', t.growth_b],
     ['category · ' + (r.category || 'none'), 'one-hot · 28 categories with 4+ rows', t.cat_b],
     ['chain membership', 'one-hot · ' + r.chains.join(', '), t.chain_b],
+    ['percentile block', 'chain + category + age percentiles, kept together', t.chain_pct_b + t.cat_pct_b + t.age_pct_b],
   ];
   let run = t.intercept;
   const orows = [cells('0', 'intercept', 'fitted on ' + V.n + ' dated priced rows', sgn(t.intercept), oddsAt(run))].concat(
@@ -509,12 +548,13 @@ function figOddsPanel(r) {
       cells('', a.term, 'Δ Brier ' + sgn(a.deltaBrier) + ' — not applied', run.toFixed(4), oddsAt(run))),
     [cells('', 'launch odds (×)', 'sigmoid(' + run.toFixed(4) + ') — the header figure', run.toFixed(4) + ' log', r.odds.toFixed(4), 'tot')]
   ).join('');
-  return '<div class="panel walkp"><h3>Launch odds (×) <span>sigmoid(θ · x) · every block, in order</span></h3>' +
+  const gap = Math.abs(run - t.logit);
+  return '<div class="panel walkp"><h3>Launch odds (×) <span>sigmoid(θ · x) · every block, in order · ' + (blocks.length + 1) + ' terms</span></h3>' +
     '<table class="steps calc od"><thead><tr><th>Block</th><th>Term</th><th>Reading</th><th class="r">Running logit</th><th class="r">Launch odds</th></tr></thead><tbody>' +
     orows + '</tbody></table>' +
     '<div class="calc-eq"><span>value <b>' + usd(r.value_usd) + '</b></span><i>×</i><span>launch odds (×) <b>' + r.odds.toFixed(4) +
-    '</b></span><i>=</i><span>implied <b>' + usd(r.implied_value_usd) + '</b></span><em>rank #' + r.rank + ' of ' + ROWS.length +
-    ' · the three figures the header prints</em></div></div>';
+    '</b></span><i>=</i><span>implied <b>' + usd(r.implied_value_usd) + '</b></span><em>sum closes to the fitted logit ' + t.logit.toFixed(4) +
+    (gap > 1e-9 ? ' — residual ' + gap.toExponential(1) : '') + ' · rank #' + r.rank + ' of ' + ROWS.length + '</em></div></div>';
 }
 /* the rejected blocks, scored on the same dated sample and both folds */
 function testedNote() {
@@ -650,6 +690,8 @@ function traceRows(r) {
   const offNote = off.n ? 'n ' + off.n + ' · shrunk ×' + off.multiple.toFixed(3) : 'n ' + off.n + ' &lt; ' + V.offset_rule.min_n + ' · no offset';
   const adm = (k) => { const a = O.admission.filter((x) => x.term === k)[0]; return a ? (a.verdict === 'admitted' ? 'admitted, Brier Δ ' + a.deltaBrier.toFixed(4) : a.verdict === 'reference' ? 'reference block, carries the intercept' : 'tested, not used') : 'fitted term'; };
   const ageN = ROWS.filter((x) => x.terms.age_bin === t.age_bin && x.age_days != null).length;
+  const undatedN = ROWS.filter((x) => x.age_days == null).length;
+  const sumOdds = t.intercept + t.tvl_b + t.watch_b + t.undated_b + t.age_b + t.growth_b + t.cat_b + t.chain_b + t.chain_pct_b + t.cat_pct_b + t.age_pct_b + t.placebo_b;
   const cut = t.age_bin >= 0 && O.ageCuts.length ? O.ageCuts[Math.min(t.age_bin, O.ageCuts.length - 1)] : null;
   const pct = t.chain_pct_b + t.cat_pct_b + t.age_pct_b;
   const a = [
@@ -659,7 +701,9 @@ function traceRows(r) {
     row('value', 'exp(' + V.a.toFixed(4) + ' + ' + V.b.toFixed(4) + ' × ' + lnT.toFixed(4) + (off.offset ? ' + ' + off.offset.toFixed(4) : '') + ')', usd(r.value_usd), '2-fold RMSE ' + V.twoFoldRmse.toFixed(4), true),
     row('intercept', 'odds model, fitted', sgn(t.intercept), 'nested 5-fold, ridge ' + O.l2),
     row('TVL quintile ' + (t.tvl_bin + 1), 'fitted', sgn(t.tvl_b), 'cut ln ' + (O.tvlCuts[Math.min(t.tvl_bin, O.tvlCuts.length - 1)] || 0).toFixed(2) + ' · ' + adm('TVL quintile')),
-    r.age_days == null ? row('days-no-token: UNKNOWN', 'no listing date · fitted', sgn(t.age_b), 'undated flag, tested and kept · n ' + ROWS.filter((x) => x.age_days == null).length) :
+    row('watchlist membership', WATCH.has(r.slug) ? 'on the ' + D.watchlist.length + '-name list' : 'off-list', sgn(t.watch_b), adm('watchlist membership')),
+    r.age_days == null ? row('undated flag', 'no listing date in the snapshot', sgn(t.undated_b), 'tested and kept · n ' + undatedN + ' undated rows priced') : '',
+    r.age_days == null ? row('days-no-token: UNKNOWN', 'priced at the unknown-age bin, no imputation', sgn(t.age_b), 'age bin ' + t.age_bin + ' · fitted term') :
       row('days-no-token quartile ' + (t.age_bin + 1), 'fitted', sgn(t.age_b), 'cut ' + (cut == null ? '—' : cut + ' d') + ' · n ' + ageN + ' peers'),
   ];
   const b = [
@@ -667,7 +711,7 @@ function traceRows(r) {
     row('category · ' + esc(r.category || 'none'), 'fitted', sgn(t.cat_b), 'fitted category, ' + ROWS.filter((x) => x.category === r.category).length + ' board rows'),
     row('chain membership', 'fitted', sgn(t.chain_b), 'chain ' + esc((r.chains || []).join(' · ') || 'none') + ' · ' + adm('chain membership')),
     row('TVL percentile', 'chain + category + age columns, summed', sgn(pct), 'admitted on both folds · ' + sgn(t.chain_pct_b) + ' / ' + sgn(t.cat_pct_b) + ' / ' + sgn(t.age_pct_b)),
-    row('logit', 'sum of the seven odds terms', t.logit.toFixed(4), 'terms rounded 4 dp, then summed', true),
+    row('logit', 'sum of the twelve terms above', sumOdds.toFixed(4), 'fitted logit ' + t.logit.toFixed(4) + (Math.abs(sumOdds - t.logit) > 1e-9 ? ' · residual ' + (sumOdds - t.logit).toExponential(1) : ' · closes exactly'), true),
     row('launch odds (×)', 'sigmoid(' + t.logit.toFixed(4) + ')', r.odds.toFixed(4), 'sigmoid, 4 dp'),
     row('implied value', usd(r.value_usd) + ' × ' + r.odds.toFixed(4), usd(r.implied_value_usd), 'product, rounded', true),
     row('rank', 'of ' + ROWS.length + ' pre-token rows', '#' + r.rank, 'bootstrap range ' + r.rank_p10 + '–' + r.rank_p90),
@@ -676,7 +720,7 @@ function traceRows(r) {
 }
 function tracePanel(r) {
   return '<div class="panel"><h3>Worked trace <span>snapshot → rank, every printed term and its evidence</span></h3>' + traceRows(r) +
-    '<div class="note">Tested, not used: growth bins, chain count, continuous growth, dated-only refit, κ/λ = 20 shrinkage, the Risk-Curators offset, Platt and isotonic recalibration — each failed the dual-fold bar (both Brier and two-fold RMSE ≥ 0.001 better). The shipped logit carries the seven terms printed above and nothing else.</div></div>';
+    '<div class="note">Tested, not used: growth bins, chain count, continuous growth, dated-only refit, κ/λ = 20 shrinkage, the Risk-Curators offset, Platt and isotonic recalibration — each failed the dual-fold bar (both Brier and two-fold RMSE ≥ 0.001 better). The shipped logit carries the twelve terms printed above — intercept, TVL bin, watchlist, undated flag, age bin, growth, category, chain, three percentiles and the placebo column — and nothing else.</div></div>';
 }
 function sensPanel(r, e) {
   const deps = [2500, 5000, 10000, 20000];
@@ -841,10 +885,11 @@ function valuePanel() {
     kv('b 5–95%', V.bootstrap.b_lo.toFixed(4) + ' – ' + V.bootstrap.b_hi.toFixed(4)) +
     kv('value ± sd', usd(V.bootstrap.value_lo) + ' – ' + usd(V.bootstrap.value_hi) + ' (±' + usd(V.bootstrap.value_sd) + ')') +
     '</tbody></table>' +
-    '<h3 class="mt">Bands <span>walk-forward residual quantiles</span></h3>' +
+    '<h3 class="mt">Bands <span>walk-forward residual quantiles, cross-fitted</span></h3>' +
     '<table class="grid"><thead><tr><th class="left">Quantile</th><th>Log residual</th><th>Factor</th></tr></thead><tbody>' +
     ['p10', 'p25', 'p50', 'p75', 'p90'].map((p) => '<tr><td class="left">' + p + '</td><td>' + V.residuals[p].toFixed(4) + '</td><td>×' + V.factors[p].toFixed(4) + '</td></tr>').join('') +
     '</tbody></table>' +
+    '<div class="note">Each refit fits its band on its own training residuals and is then scored on its held-out residuals; the fractions are pooled. Measured ' + V.coverage.walkForward.band50.toFixed(1) + ' / ' + V.coverage.walkForward.band80.toFixed(1) + '% (n ' + V.coverage.walkForward.n + ' held-out rows) against a stated 50 / 80 — printed as measured, not rounded up.</div>' +
     '<h3 class="mt">Measured miss <span>out of sample</span></h3>' +
     '<table class="grid"><tbody>' +
     kv('median factor', '×' + V.miss.median.toFixed(2)) + kv('RMSE factor', '×' + V.miss.rmse.toFixed(2)) + kv('p90 factor', '×' + V.miss.p90.toFixed(2)) +
@@ -868,8 +913,8 @@ function coveragePanel() {
     (x.band50 - 50 >= 0 ? '+' : '') + (x.band50 - 50).toFixed(1) + ' / ' + (x.band80 - 80 >= 0 ? '+' : '') + (x.band80 - 80).toFixed(1) + '</td></tr>';
   return '<div class="panel"><h3>Range honesty <span>measured vs stated</span></h3>' +
     '<table class="grid"><thead><tr><th class="left">Sample</th><th>50% band</th><th>80% band</th><th>n</th><th>Gap vs stated</th></tr></thead><tbody>' +
-    c('in-sample', V.coverage.inSample) + c('two-fold', V.coverage.twoFold) + c('walk-forward', V.coverage.walkForward) + '</tbody></table>' +
-    '<div class="note">Stated coverage is 50% and 80%. Walk-forward is the honest column: refit on the earlier slice, scored on the later one.</div>' +
+    c('in-sample', V.coverage.inSample) + c('two-fold', V.coverage.twoFold) + c('walk-forward · cross-fit', V.coverage.walkForward) + '</tbody></table>' +
+    '<div class="note">Stated coverage is 50% and 80%. The cross-fit column is the honest one: each refit fits the band on its training rows, coverage is counted on its held-out rows, and the pooled result can miss 80 — it is printed as measured, and the dashboard headlines this number rather than the same-sample 50.0 / 80.0.</div>' +
     '<h3 class="mt">Refit stability <span>' + RG.refits + ' draws</span></h3>' +
     '<table class="grid"><tbody>' +
     '<tr><td class="left">median rank span (p10–p90)</td><td>' + RG.median_rank_span + ' places</td></tr>' +
