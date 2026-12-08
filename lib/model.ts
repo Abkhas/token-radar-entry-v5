@@ -1480,8 +1480,8 @@ const CHAIN_GAS: Record<string, ChainGas> = {
   Polygon: { tx: 0.03, approve: 0.02, bridge: 1 },
   'Polygon zkEVM': { tx: 0.05, approve: 0.03, bridge: 1.5 },
   Solana: { tx: 0.01, approve: 0.01, bridge: 0.5 },
-  BSC: { tx: 0.22, approve: 0.12, bridge: 1.2 },
-  Binance: { tx: 0.22, approve: 0.12, bridge: 1.2 },
+  BSC: { tx: 0.3, approve: 0.18, bridge: 1.4 },
+  Binance: { tx: 0.3, approve: 0.18, bridge: 1.4 },
   Avalanche: { tx: 0.15, approve: 0.1, bridge: 1.5 },
   Tron: { tx: 0.35, approve: 0.2, bridge: 1.5 },
   Bitcoin: { tx: 3.5, approve: 1.5, bridge: 6 },
@@ -1542,8 +1542,8 @@ const CHAIN_GAS: Record<string, ChainGas> = {
   Mantle: { tx: 0.08, approve: 0.05, bridge: 1.5 },
   Linea: { tx: 0.15, approve: 0.1, bridge: 2 },
   Scroll: { tx: 0.15, approve: 0.1, bridge: 2 },
-  Hyperliquid: { tx: 0.05, approve: 0.03, bridge: 1.5 },
-  'Hyperliquid L1': { tx: 0.05, approve: 0.03, bridge: 1.5 },
+  Hyperliquid: { tx: 0.3, approve: 0.18, bridge: 1.5 },
+  'Hyperliquid L1': { tx: 0.3, approve: 0.18, bridge: 1.5 },
 };
 const gasFor = (chain: string): ChainGas => CHAIN_GAS[chain] ?? { tx: 1.2, approve: 0.6, bridge: 3 };
 
@@ -1551,7 +1551,7 @@ const holdDaysFor = (age: number | null): number => (age === null ? 30 : age < 1
 const weeksFor = (holdDays: number): number => Math.ceil(holdDays / 7);
 const pctText = (share: number): string => `${round(share * 100, 2)}%`;
 
-function farmPlan(p: Protocol, age: number | null, implied: number) {
+function farmPlan(p: Protocol, age: number | null, implied: number, floorUsd: number) {
   const category = (p.category ?? '').toLowerCase();
   const chain = p.chains[0] || 'its main chain';
   const gas = gasFor(chain);
@@ -1573,7 +1573,10 @@ function farmPlan(p: Protocol, age: number | null, implied: number) {
   const gasList = [stepGas[0]!, stepGas[1]!, 0, stepGas[3]!, 0, stepGas[4]!, stepGas[5]!, stepGas[6]!];
   const fees = round(gasList.reduce((a, b) => a + b, 0), 2);
   const hours = round((FARM.setup_minutes + FARM.weekly_minutes * weeks) / 60, 4);
-  const unit = implied * FARM.drop_share * (FARM.ticket_usd / Math.max(1, p.tvl_usd));
+  /* the drop share is diluted over the deeper of the pool's TVL and the admission floor, so a
+     $5,000 ticket never reads as owning a bigger slice of a thin pool than it does of a $50M one */
+  const denom = Math.max(1, floorUsd, p.tvl_usd);
+  const unit = implied * FARM.drop_share * (FARM.ticket_usd / denom);
   const gross = round(unit, 2);
   const carry = round(FARM.ticket_usd * FARM.carry_pct / 100 * (hours / 8760), 2);
   const net = gross - fees - carry;
@@ -1653,7 +1656,7 @@ export function buildBoard(snapshot: Snapshot, value: ValueModel, odds: OddsMode
   scored.sort((a, b) => b.implied - a.implied || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
   const bands = buildBands(scored.map(s => ({ p: s.p, implied: s.implied })));
   return scored.map(({ p, age, value: v, odds: o, implied, terms }, i) => {
-    const farm = farmPlan(p, age, implied);
+    const farm = farmPlan(p, age, implied, snapshot.floor_usd);
     const band = bands.get(p.slug)!;
     return {
       ...p, rank: i + 1, age_days: age,
