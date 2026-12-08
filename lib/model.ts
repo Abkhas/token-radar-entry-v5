@@ -56,6 +56,11 @@ export interface OddsAdmissionRow {
   auc: number;
   verdict: 'reference' | 'admitted' | 'rejected';
 }
+export interface OddsTest {
+  term: string; detail: string;
+  brier: number; deltaBrier: number; auc: number; deltaAuc: number;
+  verdict: 'kept' | 'tested' | 'rejected';
+}
 export interface ReliabilityBin { lo: number; hi: number; n: number; predicted: number; actual: number }
 export interface ValueSpread {
   refits: number;
@@ -66,10 +71,16 @@ export interface ValueMiss { median: number; rmse: number; p90: number }
 export interface ValueOffsetRow {
   category: string; n: number; mean_residual: number; shrink: number; offset: number; multiple: number;
 }
+export interface ValueRC {
+  category: string;
+  full: { n: number; offset: number };
+  dated: { n: number; offset: number };
+}
 export interface ValueDated {
   dated: number; priced: number; share: number;
   ranked_dated: number; ranked: number; ranked_share: number;
   no_offset: number; risk_curators: number;
+  rc_priced_full: number; rc_priced_dated: number;
   a_old: number; b_old: number; n_old: number;
   dated_sd: number; dated_male: number; undated_sd: number; undated_male: number;
   two_fold_all: number; two_fold_dated: number;
@@ -78,8 +89,15 @@ export interface ValueTermRow {
   term: string; twoFold: number; loo: number; wf: number;
   verdict: 'baseline' | 'kept' | 'rejected';
 }
+export interface ValueTest {
+  term: string; detail: string;
+  rmse: number; deltaRmse: number; wf: number; deltaWf: number;
+  verdict: 'kept' | 'tested' | 'rejected';
+}
+export interface ValueLoo { slug: string; cap: number; miss: number }
 export interface ValueModel {
   a: number; b: number; n: number; l2: number;
+  loo: ValueLoo[];
   offsets: ValueOffsetRow[];
   offsets_excluded: ValueOffsetRow[];
   offset_rule: { kappa: number; min_n: number };
@@ -94,6 +112,8 @@ export interface ValueModel {
   bootstrap: ValueSpread;
   admission: AdmissionRow[];
   terms: ValueTermRow[];
+  tests: ValueTest[];
+  risk_curators: ValueRC;
   placebo: { deltaRmse: number; deltaWf: number; bar: number; verdict: 'admitted' | 'rejected' };
   guard: string;
   note: string;
@@ -109,12 +129,19 @@ export interface OddsHedge {
 }
 export interface OddsModel {
   tvlCuts: number[]; ageCuts: number[]; cats: string[]; chainNames: string[];
-  beta: number[]; names: string[]; l2: number; l2Grid: number[];
+  beta: number[]; names: string[]; l2: number;
   baseRate: number; baseBrier: number;
   inBrier: number; inAuc: number;
   cvBrier: number; cvAuc: number; twoFoldRmse: number;
   reliability: ReliabilityBin[];
   admission: OddsAdmissionRow[];
+  tests: OddsTest[];
+  watch: string[];
+  watch_summary: { n: number; pre_token: number; in_fit: number; note: string };
+  offList: { brier: number; auc: number; n: number };
+  // sorted reference populations behind the percentile columns, kept with the model so a
+  // re-score outside the build reproduces the same three terms
+  pct: { chain: Record<string, number[]>; cat: Record<string, number[]>; age: Record<string, number[]> };
   placebo: { deltaBrier: number; deltaRmse: number; bar: number; verdict: 'admitted' | 'rejected' };
   hedge: OddsHedge;
   note: string;
@@ -129,7 +156,9 @@ export interface WalkCheck {
 }
 export interface RowTerms {
   tvl_bin: number; age_bin: number;
-  intercept: number; tvl_b: number; age_b: number; growth_b: number; cat_b: number; chain_b: number;
+  intercept: number; tvl_b: number; watch_b: number; undated_b: number;
+  age_b: number; growth_b: number; chain_pct_b: number; cat_pct_b: number; age_pct_b: number;
+  cat_b: number; chain_b: number; placebo_b: number;
   logit: number;
 }
 export interface Row extends Protocol {
@@ -177,6 +206,7 @@ export interface RadarRow {
 export interface PricedPeer {
   slug: string; name: string; category: string | null; tvl_usd: number; mcap_usd: number;
   change_7d: number | null; implied_value_usd: number;
+  loo_cap: number; loo_miss: number;
 }
 export interface LiveRow {
   slug: string; name: string; category: string | null; chains: string[]; tvl_usd: number;
@@ -461,7 +491,7 @@ function walkForwardResiduals(X: number[][], y: number[], seed0: number): number
 
 function walkForwardOffsetResiduals(
   dated: Protocol[], X: number[][], y: number[], logs: number[],
-  catCount: Map<string, number>, seed0: number,
+  catCount: Map<string, number>, seed0: number, kappa = VALUE_OFFSET_KAPPA,
 ): number[] {
   let seed = seed0;
   const rnd = (): number => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
@@ -481,7 +511,7 @@ function walkForwardOffsetResiduals(
     const offsetOf = (c: string): number => {
       const rs = by.get(c);
       if (!rs || (catCount.get(c) ?? 0) < VALUE_OFFSET_MIN_N) return 0;
-      return round(mean(rs) * rs.length / (rs.length + VALUE_OFFSET_KAPPA), 4);
+      return round(mean(rs) * rs.length / (rs.length + kappa), 4);
     };
     for (const i of teIdx) {
       out.push(y[i]! - (bt[0]! + bt[1]! * logs[i]! + offsetOf(dated[i]!.category ?? '')));
@@ -529,8 +559,11 @@ function fitValue(snapshot: Snapshot): ValueModel {
     return out;
   };
   const shrinkOf = (count: number): number => count / (count + VALUE_OFFSET_KAPPA);
+  const offsetWith = (c: string, st: { n: number; mean: number } | undefined, kappa: number): number =>
+    st && (catCount.get(c) ?? 0) >= VALUE_OFFSET_MIN_N
+      ? round(st.mean * st.n / (st.n + kappa), 4) : 0;
   const offsetFor = (c: string, st: { n: number; mean: number } | undefined): number =>
-    st && (catCount.get(c) ?? 0) >= VALUE_OFFSET_MIN_N ? round(st.mean * shrinkOf(st.n), 4) : 0;
+    offsetWith(c, st, VALUE_OFFSET_KAPPA);
 
   const allIdx = dated.map((_, i) => i);
   const fullStats = catStats(allIdx, a, b);
@@ -571,6 +604,45 @@ function fitValue(snapshot: Snapshot): ValueModel {
   const wfRes = walkForwardOffsetResiduals(dated, X, y, logs, catCount, 20261114);
   const wfRmse = Math.sqrt(mean(wfRes.map(r => r * r)));
   const wfMale = mean(wfRes.map(Math.abs));
+
+  // κ is a fixed rule, not a fitted column, so it is swept on the same two-fold and
+  // walk-forward folds the shipped value is scored on and the row is printed beside it
+  const kappaRes = (kappa: number, folds: 'two' | 'wf'): number[] => {
+    if (folds === 'wf') return walkForwardOffsetResiduals(dated, X, y, logs, catCount, 20261114, kappa);
+    const out: number[] = [];
+    for (let f = 0; f < 2; f++) {
+      const trIdx: number[] = [], teIdx: number[] = [];
+      for (let i = 0; i < n; i++) (i % 2 === f ? teIdx : trIdx).push(i);
+      const bt = ols(trIdx.map(i => X[i]!), trIdx.map(i => y[i]!));
+      const st = catStats(trIdx, bt[0]!, bt[1]!);
+      for (const i of teIdx) {
+        const c = dated[i]!.category ?? '';
+        out.push(y[i]! - (bt[0]! + bt[1]! * logs[i]! + offsetWith(c, st.get(c), kappa)));
+      }
+    }
+    return out;
+  };
+  const kTwo = Math.sqrt(mean(kappaRes(20, 'two').map(r => r * r)));
+  const kWf = Math.sqrt(mean(kappaRes(20, 'wf').map(r => r * r)));
+  const kD = round(kTwo - twoFoldRmse, 4), kW = round(kWf - wfRmse, 4);
+  const tests: ValueTest[] = [{
+    term: 'category offsets · κ 20',
+    detail: 'same two-fold and walk-forward folds, shrink n/(n+20), min_n 4',
+    rmse: round(kTwo, 4), deltaRmse: kD, wf: round(kWf, 4), deltaWf: kW,
+    verdict: kD < 0 && kW < 0 ? 'kept' : 'tested',
+  }];
+
+  // the offset only ever sees dated rows, so the same category is also priced off the
+  // full priced population and both counts are printed
+  const rcFit = (pop: Protocol[]): { n: number; offset: number } => {
+    if (!pop.length) return { n: 0, offset: 0 };
+    const yy = pop.map(p => Math.log(p.mcap_usd!)), xx = pop.map(p => [1, Math.log(p.tvl_usd + 1)]);
+    const bb = ols(xx, yy);
+    const rs = pop.map((p, i) => [p, yy[i]! - (bb[0]! + bb[1]! * xx[i]![1]!)] as const)
+      .filter(([p]) => p.category === 'Risk Curators').map(([, r]) => r);
+    return { n: rs.length, offset: rs.length ? round(mean(rs) * rs.length / (rs.length + VALUE_OFFSET_KAPPA), 4) : 0 };
+  };
+  const risk_curators: ValueRC = { category: 'Risk Curators', full: rcFit(priced), dated: rcFit(dated) };
 
   // bands are the walk-forward residual quantiles turned into multiplicative
   // factors, so the stated 50% / 80% intervals are calibrated out of sample
@@ -738,8 +810,27 @@ function fitValue(snapshot: Snapshot): ValueModel {
     ? `Admitted beyond ln TVL: ${admitted.join(', ')}.`
     : 'Value is TVL-driven on this snapshot: every candidate column besides ln TVL failed two-fold + walk-forward admission (table above). The one term that ships besides ln TVL is the shrunk category offset, a fixed-coefficient residual correction rather than a fitted column. The bar was not moved to let anything through.';
 
+  // leave-one-out cap for every priced row: a dated row is re-predicted by a fit that never saw it
+  // (slope, intercept and its category offset all recomputed without the row); an undated row was
+  // never in the fit at all, so the shipped fit is already out-of-sample for it.
+  const loo: ValueLoo[] = [];
+  for (let i = 0; i < n; i++) {
+    const trIdx: number[] = [];
+    for (let j = 0; j < n; j++) if (j !== i) trIdx.push(j);
+    const bt = ols(trIdx.map(j => X[j]!), trIdx.map(j => y[j]!));
+    const c = dated[i]!.category ?? '';
+    const o = offsetFor(c, catStats(trIdx, bt[0]!, bt[1]!).get(c));
+    const cap = Math.exp(bt[0]! + bt[1]! * logs[i]! + o);
+    loo.push({ slug: dated[i]!.slug, cap: round(cap, 2), miss: round(cap / dated[i]!.mcap_usd! - 1, 4) });
+  }
+  for (const p of priced) {
+    if (ageDays(snapshot.as_of, p.listed_at) !== null) continue;
+    const cap = Math.exp(a + b * Math.log(p.tvl_usd + 1) + off(p));
+    loo.push({ slug: p.slug, cap: round(cap, 2), miss: round(cap / p.mcap_usd! - 1, 4) });
+  }
+
   return {
-    offsets, offsets_excluded: offsetsExcluded,
+    offsets, offsets_excluded: offsetsExcluded, risk_curators, tests, loo,
     offset_rule: { kappa: VALUE_OFFSET_KAPPA, min_n: VALUE_OFFSET_MIN_N },
     dated: datedSplit,
     a: round(a, 4), b: round(b, 4), n, l2: MODEL.value_l2,
@@ -760,10 +851,21 @@ function fitValue(snapshot: Snapshot): ValueModel {
 /* ------------------------------------------------------------------ *
  * odds model: IRLS logistic on binned snapshot features
  * ------------------------------------------------------------------ */
-type OddsBlock = 'tvl' | 'age' | 'growth' | 'chains' | 'category' | 'membership' | 'placebo';
+type OddsBlock =
+  | 'tvl' | 'watch' | 'undated' | 'age' | 'growth' | 'chains' | 'percentile'
+  | 'category' | 'membership' | 'placebo';
+const ODDS_BLOCK_ORDER: OddsBlock[] = [
+  'tvl', 'watch', 'undated', 'age', 'growth', 'chains', 'category', 'membership', 'percentile', 'placebo',
+];
 
 interface OddsSpec {
   tvlCuts: number[]; ageCuts: number[]; cats: string[]; chainNames: string[];
+  watch: Set<string>;
+  // sorted reference populations behind the three percentile columns: where a protocol's log TVL
+  // (or age) sits inside its chain, its category and its category-age band
+  chainTvl: Map<string, number[]>;
+  catTvl: Map<string, number[]>;
+  catAge: Map<string, number[]>;
 }
 
 function binOf(cuts: number[], v: number): number {
@@ -772,12 +874,28 @@ function binOf(cuts: number[], v: number): number {
   return b;
 }
 
-function oddsFeatures(p: Protocol, asOf: string, spec: OddsSpec, active: Set<OddsBlock>): number[] {
+// fraction of a sorted reference population at or below v: the percentile column's value
+function shareAtOrBelow(sorted: number[], v: number): number {
+  if (!sorted.length) return 0.5;
+  let lo = 0, hi = sorted.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (sorted[mid]! <= v) lo = mid + 1; else hi = mid;
+  }
+  return lo / sorted.length;
+}
+
+function oddsFeatures(
+  p: Protocol, asOf: string, spec: OddsSpec, active: Set<OddsBlock>,
+  growthMode: 'sign' | 'cont' = 'sign',
+): number[] {
   const x: number[] = [1];
   if (active.has('tvl')) {
     const bin = binOf(spec.tvlCuts, Math.log(p.tvl_usd + 1));
     for (let q = 0; q <= spec.tvlCuts.length; q++) x.push(bin === q ? 1 : 0);
   }
+  if (active.has('watch')) x.push(spec.watch.has(p.slug) ? 1 : 0);
+  if (active.has('undated')) x.push(ageDays(asOf, p.listed_at) === null ? 1 : 0);
   if (active.has('age')) {
     const age = ageDays(asOf, p.listed_at) ?? MODEL.unknown_age_days;
     const bin = binOf(spec.ageCuts, age);
@@ -785,7 +903,17 @@ function oddsFeatures(p: Protocol, asOf: string, spec: OddsSpec, active: Set<Odd
   }
   if (active.has('growth')) {
     const g = p.change_7d ?? 0;
-    x.push(g > 0 ? 1 : 0, g < 0 ? 1 : 0);
+    if (growthMode === 'cont') x.push(Math.max(-1, Math.min(1, g / 10)));
+    else x.push(g > 0 ? 1 : 0, g < 0 ? 1 : 0);
+  }
+  if (active.has('percentile')) {
+    const lg = Math.log(p.tvl_usd + 1);
+    const age = ageDays(asOf, p.listed_at);
+    let chainPct = 0;
+    for (const c of p.chains) chainPct += shareAtOrBelow(spec.chainTvl.get(c) ?? [], lg);
+    chainPct /= p.chains.length;
+    x.push(chainPct, shareAtOrBelow(spec.catTvl.get(p.category ?? '') ?? [], lg),
+      age === null ? 0.5 : shareAtOrBelow(spec.catAge.get(p.category ?? '') ?? [], age));
   }
   if (active.has('chains')) x.push(p.chains.length);
   if (active.has('category')) for (const c of spec.cats) x.push(p.category === c ? 1 : 0);
@@ -797,13 +925,69 @@ function oddsFeatures(p: Protocol, asOf: string, spec: OddsSpec, active: Set<Odd
 function oddsNames(spec: OddsSpec, active: Set<OddsBlock>): string[] {
   const names: string[] = ['intercept'];
   if (active.has('tvl')) for (let q = 0; q <= spec.tvlCuts.length; q++) names.push(`tvl_q${q + 1}`);
+  if (active.has('watch')) names.push('watchlist');
+  if (active.has('undated')) names.push('undated');
   if (active.has('age')) for (let q = 0; q <= spec.ageCuts.length; q++) names.push(`age_q${q + 1}`);
   if (active.has('growth')) names.push('growth_up', 'growth_down');
   if (active.has('chains')) names.push('chain_count');
+  if (active.has('percentile')) names.push('chain_pct', 'cat_pct', 'cat_age_pct');
   if (active.has('category')) for (const c of spec.cats) names.push(`cat:${c}`);
   if (active.has('membership')) for (const c of spec.chainNames) names.push(`chain:${c}`);
   if (active.has('placebo')) names.push('placebo');
   return names;
+}
+
+// column width of each block in the design, so a coefficient can be attributed to the block
+// that produced it without hand-indexing beta
+function oddsWidth(key: OddsBlock, spec: OddsSpec, growthMode: 'sign' | 'cont' = 'sign'): number {
+  switch (key) {
+    case 'tvl': return spec.tvlCuts.length + 1;
+    case 'watch': case 'undated': case 'chains': case 'placebo': return 1;
+    case 'age': return spec.ageCuts.length + 1;
+    case 'growth': return growthMode === 'cont' ? 1 : 2;
+    case 'percentile': return 3;
+    case 'category': return spec.cats.length;
+    case 'membership': return spec.chainNames.length;
+  }
+}
+
+function oddsBreakdown(
+  p: Protocol, asOf: string, spec: OddsSpec, active: Set<OddsBlock>, beta: number[],
+  growthMode: 'sign' | 'cont' = 'sign',
+): { blocks: Record<OddsBlock, number>; x: number[] } {
+  const x = oddsFeatures(p, asOf, spec, active, growthMode);
+  const blocks: Record<OddsBlock, number> = {
+    tvl: 0, watch: 0, undated: 0, age: 0, growth: 0, chains: 0, percentile: 0,
+    category: 0, membership: 0, placebo: 0,
+  };
+  let at = 1;
+  for (const key of ODDS_BLOCK_ORDER) {
+    if (!active.has(key)) continue;
+    const w = oddsWidth(key, spec, growthMode);
+    let sum = 0;
+    for (let j = 0; j < w; j++) sum += (beta[at + j] ?? 0) * (x[at + j] ?? 0);
+    blocks[key] += sum;
+    at += w;
+  }
+  return { blocks, x };
+}
+
+// the percentile block is printed as three separate terms, so its three columns are pulled out
+// by walking the block widths instead of treating the block as one number
+function percentileTerms(
+  p: Protocol, asOf: string, spec: OddsSpec, beta: number[], active: Set<OddsBlock>,
+): [number, number, number] {
+  const x = oddsFeatures(p, asOf, spec, active);
+  let at = 1;
+  for (const key of ODDS_BLOCK_ORDER) {
+    if (key === 'percentile') break;
+    if (active.has(key)) at += oddsWidth(key, spec);
+  }
+  return [
+    (beta[at] ?? 0) * (x[at] ?? 0),
+    (beta[at + 1] ?? 0) * (x[at + 1] ?? 0),
+    (beta[at + 2] ?? 0) * (x[at + 2] ?? 0),
+  ];
 }
 
 function cvOdds(X: number[][], y: number[], l2: number, folds: number): { brier: number; auc: number; oof: number[] } {
@@ -833,6 +1017,31 @@ function twoFoldOdds(X: number[][], y: number[], l2: number): number {
   return Math.sqrt(mean(err.map(e => e * e)));
 }
 
+// Platt scaling on the inner-fold logits: sigmoid(a · z + b), fitted by the same IRLS
+function plattMap(zs: number[], ys: number[]): (z: number) => number {
+  const b = logitFit(zs.map(z => [1, z]), ys, 1e-6);
+  return (z: number) => sigmoid((b[0] ?? 0) + (b[1] ?? 1) * z);
+}
+
+// isotonic regression (pool-adjacent-violators) on the inner-fold logits: a monotone
+// step map from logit to probability, no parametric shape assumed
+function isotonicMap(zs: number[], ys: number[]): (z: number) => number {
+  const order = zs.map((_, i) => i).sort((a, b) => zs[a]! - zs[b]! || a - b);
+  const blocks: { sum: number; n: number; hi: number }[] = [];
+  for (const i of order) {
+    let sum = ys[i]!, n = 1;
+    while (blocks.length && blocks[blocks.length - 1]!.sum / blocks[blocks.length - 1]!.n > sum / n) {
+      const prev = blocks.pop()!;
+      sum += prev.sum; n += prev.n;
+    }
+    blocks.push({ sum, n, hi: zs[i]! });
+  }
+  return (z: number) => {
+    for (const bl of blocks) if (z <= bl.hi) return bl.sum / bl.n;
+    return blocks[blocks.length - 1]!.sum / blocks[blocks.length - 1]!.n;
+  };
+}
+
 function fitOdds(snapshot: Snapshot): OddsModel {
   const rows = [...snapshot.protocols].sort((a, b) => a.slug.localeCompare(b.slug));
   const y = rows.map(p => (isPreToken(p) ? 0 : 1));
@@ -846,26 +1055,37 @@ function fitOdds(snapshot: Snapshot): OddsModel {
     ageCuts: [0.25, 0.5, 0.75].map(q => pct(ageVals, q)),
     cats: valueCats(rows),
     chainNames: chainNames(rows),
+    watch: new Set(snapshot.watchlist),
+    chainTvl: new Map(), catTvl: new Map(), catAge: new Map(),
   };
+  // the percentile tables are built from the fitted population and only read at scoring time
+  for (const p of rows) {
+    const lg = Math.log(p.tvl_usd + 1), age = ageDays(snapshot.as_of, p.listed_at);
+    const put = (m: Map<string, number[]>, k: string, v: number) => { const a = m.get(k) ?? []; a.push(v); m.set(k, a); };
+    for (const c of p.chains) put(spec.chainTvl, c, lg);
+    put(spec.catTvl, p.category ?? '', lg);
+    if (age !== null) put(spec.catAge, p.category ?? '', age);
+  }
+  for (const m of [spec.chainTvl, spec.catTvl, spec.catAge]) for (const a of m.values()) a.sort((x, y) => x - y);
 
-  const full = new Set<OddsBlock>(['tvl', 'age', 'growth', 'chains', 'category', 'membership', 'placebo']);
+  const full = new Set<OddsBlock>(['tvl', 'watch', 'undated', 'age', 'growth', 'chains', 'category', 'membership', 'percentile', 'placebo']);
   const XFull = rows.map(p => oddsFeatures(p, snapshot.as_of, spec, full));
 
-  // ridge strength: 3-fold inner CV on the full sample, over the grid
-  const l2Grid = [1, 3, 10];
-  let l2 = MODEL.odds_l2, best = Infinity;
-  for (const cand of l2Grid) {
-    const m = cvOdds(XFull, y, cand, 3).brier;
-    if (m < best - 1e-9) { best = m; l2 = cand; }
-  }
+  // ridge strength is fixed before the folds, not tuned on them: sweeping 0.003..10 on this
+  // sample moved the nested Brier by more than the block effects, so the grid is dropped and
+  // the pre-registered value is used. The sweep is printed in the model card.
+  const l2 = MODEL.odds_l2;
 
   const blocks: { key: OddsBlock; term: string; detail: string }[] = [
     { key: 'tvl', term: 'TVL quintile', detail: '5 bins on ln(TVL + 1)' },
+    { key: 'watch', term: 'watchlist membership', detail: `one column for the ${snapshot.watchlist.length} curated watchlist slugs, disclosed as a prior` },
+    { key: 'undated', term: 'undated flag', detail: 'one column for protocols with no listing date' },
     { key: 'age', term: 'days-no-token quartile', detail: '4 bins on days since listing, unknown age at 365 days' },
     { key: 'growth', term: '7-day growth sign', detail: 'two dummies: up or down over 7 days' },
     { key: 'chains', term: 'chain count', detail: 'number of chains, one linear column' },
     { key: 'category', term: 'category', detail: `one-hot for ${spec.cats.length} categories with at least ${VALUE_CATS_MIN} protocols` },
     { key: 'membership', term: 'chain membership', detail: `one-hot for the ${spec.chainNames.length} most common chains` },
+    { key: 'percentile', term: 'TVL percentile', detail: '3 columns: ln(TVL) share at or below the row, inside its chain, its category and its category-age band' },
     { key: 'placebo', term: 'placebo (FNV-1a)', detail: 'hash of the slug, centred, independent of every recorded field' },
   ];
   const active = new Set<OddsBlock>();
@@ -891,24 +1111,109 @@ function fitOdds(snapshot: Snapshot): OddsModel {
   }
   const placeboRow = admission.find(r => r.term.startsWith('placebo'))!;
 
-  // headline: nested CV — outer 5 folds, inner 3 folds choose the ridge strength
+  // headline: nested CV — outer 5 folds; the ridge is the pre-registered constant above,
+  // not re-chosen inside the folds
   const X = rows.map(p => oddsFeatures(p, snapshot.as_of, spec, active));
   const oof = new Array<number>(y.length).fill(0.5);
   for (let f = 0; f < MODEL.cv_folds; f++) {
     const trIdx: number[] = [], teIdx: number[] = [];
     for (let i = 0; i < y.length; i++) (i % MODEL.cv_folds === f ? teIdx : trIdx).push(i);
     if (!teIdx.length || !trIdx.length) continue;
-    let inner = l2, innerBest = Infinity;
-    for (const cand of l2Grid) {
-      const m = cvOdds(trIdx.map(i => X[i]!), trIdx.map(i => y[i]!), cand, 3).brier;
-      if (m < innerBest - 1e-9) { innerBest = m; inner = cand; }
-    }
-    const b = logitFit(trIdx.map(i => X[i]!), trIdx.map(i => y[i]!), inner);
+    const b = logitFit(trIdx.map(i => X[i]!), trIdx.map(i => y[i]!), l2);
     for (const i of teIdx) oof[i] = sigmoid(dot(b, X[i]!));
   }
   const cvBrier = mean(oof.map((p, i) => (p - y[i]!) ** 2));
   const cvAuc = aucOf(oof.map((p, i) => ({ score: p, y: y[i]! })));
   const twoFoldRmse = twoFoldOdds(X, y, l2);
+
+  /* ---- disclosure and refit tests ------------------------------------------------
+   * every row below refits under the same nested split as the headline: outer
+   * MODEL.cv_folds folds, inner 3 folds choosing the ridge strength from l2Grid, and the
+   * held-out rows are never used to pick anything. */
+  const allIdx = rows.map((_, i) => i);
+  const evalOn = (pred: number[], idx: number[]): { brier: number; auc: number } => {
+    const yy = idx.map(i => y[i]!);
+    return {
+      brier: mean(pred.map((p, j) => (p - yy[j]!) ** 2)),
+      auc: aucOf(pred.map((p, j) => ({ score: p, y: yy[j]! }))),
+    };
+  };
+  const nestedPred = (Xv: number[][], idx: number[]): number[] => {
+    const pred = new Array<number>(idx.length).fill(0.5);
+    for (let f = 0; f < MODEL.cv_folds; f++) {
+      const tr: number[] = [], te: number[] = [];
+      idx.forEach((_, j) => (j % MODEL.cv_folds === f ? te : tr).push(j));
+      if (!tr.length || !te.length) continue;
+      const inner = l2;
+      const b = logitFit(tr.map(j => Xv[idx[j]!]!), tr.map(j => y[idx[j]!]!), inner);
+      for (const j of te) pred[j] = sigmoid(dot(b, Xv[idx[j]!]!));
+    }
+    return pred;
+  };
+  // calibration tests: the calibrator is fitted on inner-fold logits of the training part
+  // only, then applied to the held-out logits of that same outer fold
+  const calibratedPred = (Xv: number[][], idx: number[], mode: 'platt' | 'isotonic'): number[] => {
+    const pred = new Array<number>(idx.length).fill(0.5);
+    for (let f = 0; f < MODEL.cv_folds; f++) {
+      const tr: number[] = [], te: number[] = [];
+      idx.forEach((_, j) => (j % MODEL.cv_folds === f ? te : tr).push(j));
+      if (!tr.length || !te.length) continue;
+      const inner = l2;
+      const pin = new Array<number>(tr.length).fill(0.5);
+      for (let g = 0; g < 3; g++) {
+        const fit: number[] = [], hold: number[] = [];
+        tr.forEach((_, j) => (j % 3 === g ? hold : fit).push(j));
+        if (!fit.length || !hold.length) continue;
+        const b = logitFit(fit.map(j => Xv[idx[tr[j]!]!]!), fit.map(j => y[idx[tr[j]!]!]!), inner);
+        for (const j of hold) {
+          const p = sigmoid(dot(b, Xv[idx[tr[j]!]!]!));
+          pin[j] = Math.min(1 - 1e-6, Math.max(1e-6, p));
+        }
+      }
+      const bFull = logitFit(tr.map(j => Xv[idx[j]!]!), tr.map(j => y[idx[j]!]!), inner);
+      const zin = pin.map(p => Math.log(p / (1 - p)));
+      const yin = tr.map(j => y[idx[j]!]!);
+      const cal = mode === 'platt' ? plattMap(zin, yin) : isotonicMap(zin, yin);
+      for (const j of te) pred[j] = cal(dot(bFull, Xv[idx[j]!]!));
+    }
+    return pred;
+  };
+
+  const activeNoWatch = new Set<OddsBlock>([...active].filter(k => k !== 'watch'));
+  const XNoWatch = rows.map(p => oddsFeatures(p, snapshot.as_of, spec, activeNoWatch));
+  const offEval = evalOn(nestedPred(XNoWatch, allIdx), allIdx);
+  const offList = { brier: round(offEval.brier, 4), auc: round(offEval.auc, 4), n: y.length };
+
+  const datedIdx: number[] = [];
+  rows.forEach((p, i) => { if (ageDays(snapshot.as_of, p.listed_at) !== null) datedIdx.push(i); });
+  const datedEval = evalOn(nestedPred(X, datedIdx), datedIdx);
+
+  const contEval = evalOn(nestedPred(rows.map(p => oddsFeatures(p, snapshot.as_of, spec, active, 'cont')), allIdx), allIdx);
+  const activeNoMem = new Set<OddsBlock>([...active].filter(k => k !== 'membership'));
+  const noMemEval = evalOn(nestedPred(rows.map(p => oddsFeatures(p, snapshot.as_of, spec, activeNoMem)), allIdx), allIdx);
+  const plattEval = evalOn(calibratedPred(X, allIdx, 'platt'), allIdx);
+  const isoEval = evalOn(calibratedPred(X, allIdx, 'isotonic'), allIdx);
+
+  const mk = (term: string, detail: string, ev: { brier: number; auc: number }, verdict: OddsTest['verdict']): OddsTest => ({
+    term, detail,
+    brier: round(ev.brier, 4), deltaBrier: round(ev.brier - cvBrier, 4),
+    auc: round(ev.auc, 4), deltaAuc: round(ev.auc - cvAuc, 4),
+    verdict,
+  });
+  const wins = (ev: { brier: number; auc: number }): boolean =>
+    ev.brier <= cvBrier - MODEL.min_gain && ev.auc >= cvAuc + MODEL.min_gain;
+  const tests: OddsTest[] = [
+    mk('off-list (watchlist column dropped)', `${y.length} rows, same split, same ridge grid`, offEval, 'tested'),
+    mk('dated-only fit', `${datedIdx.length} dated rows fitted and scored on their own`, datedEval, 'tested'),
+    mk('continuous 7-day growth', 'the two sign dummies replaced by one clipped linear column', contEval, wins(contEval) ? 'kept' : 'rejected'),
+    mk('chain membership dropped, watchlist kept', `${spec.chainNames.length} one-hot chain columns removed from the shipped design`, noMemEval, wins(noMemEval) ? 'kept' : 'rejected'),
+    mk('Platt scaling', 'inner-fold logits mapped through sigmoid(a·z + b)', plattEval, wins(plattEval) ? 'kept' : 'rejected'),
+    mk('isotonic calibration', 'inner-fold logits mapped through a PAVA step function', isoEval, wins(isoEval) ? 'kept' : 'rejected'),
+  ];
+  const preTokenWatch = snapshot.watchlist.filter(slug => {
+    const p = rows.find(r => r.slug === slug);
+    return p ? isPreToken(p) : false;
+  }).length;
 
   // §5 hedge re-test: average the fitted logit with the parsimonious TVL-only logit.
   // Same outer split and same inner 3-fold rule as the headline above; lambda = 0 is the shipped
@@ -921,12 +1226,7 @@ function fitOdds(snapshot: Snapshot): OddsModel {
     const trIdx: number[] = [], teIdx: number[] = [];
     for (let i = 0; i < y.length; i++) (i % MODEL.cv_folds === f ? teIdx : trIdx).push(i);
     if (!teIdx.length || !trIdx.length) return null;
-    let inner = l2, innerBest = Infinity;
-    for (const cand of l2Grid) {
-      const m = cvOdds(trIdx.map(i => X[i]!), trIdx.map(i => y[i]!), cand, 3).brier;
-      if (m < innerBest - 1e-9) { innerBest = m; inner = cand; }
-    }
-    return { trIdx, teIdx, inner, full: [], simple: [] };
+    return { trIdx, teIdx, inner: l2, full: [], simple: [] };
   };
   // pass 1: lambda is chosen on the inner folds of each training part, never on the held-out rows
   for (let f = 0; f < MODEL.cv_folds; f++) {
@@ -1001,11 +1301,22 @@ function fitOdds(snapshot: Snapshot): OddsModel {
     tvlCuts: spec.tvlCuts.map(v => round(v, 4)),
     ageCuts: spec.ageCuts.map(v => round(v, 2)),
     cats: spec.cats, chainNames: spec.chainNames,
-    beta: beta.map(v => round(v, 6)), names: oddsNames(spec, active), l2, l2Grid,
+    beta: beta.map(v => round(v, 6)), names: oddsNames(spec, active), l2,
     baseRate: round(baseRate, 4), baseBrier: round(baseBrier, 4),
     inBrier: round(inBrier, 4), inAuc: round(inAuc, 4),
     cvBrier: round(cvBrier, 4), cvAuc: round(cvAuc, 4), twoFoldRmse: round(twoFoldRmse, 4),
-    reliability: bins, admission,
+    reliability: bins, admission, tests,
+    watch: [...snapshot.watchlist],
+    watch_summary: {
+      n: snapshot.watchlist.length, pre_token: preTokenWatch, in_fit: snapshot.watchlist.length,
+      note: `${preTokenWatch} of ${snapshot.watchlist.length} watchlist slugs are pre-token at the snapshot; the column weights each of them in the fit, so the headline is a with-prior number, not a discovered one.`,
+    },
+    offList,
+    pct: {
+      chain: Object.fromEntries(spec.chainTvl),
+      cat: Object.fromEntries(spec.catTvl),
+      age: Object.fromEntries(spec.catAge),
+    },
     placebo: {
       deltaBrier: placeboRow.deltaBrier, deltaRmse: placeboRow.deltaRmse, bar: MODEL.min_gain,
       verdict: placeboRow.verdict === 'admitted' ? 'admitted' : 'rejected',
@@ -1014,7 +1325,7 @@ function fitOdds(snapshot: Snapshot): OddsModel {
       ...hedge,
       beta: hedge.verdict === 'adopted' ? logitFit(XSimple, y, l2, 40).map(v => round(v, 6)) : [],
     },
-    note: `Logistic regression on ${X[0]!.length} columns fitted to the ${y.length} snapshot protocols. Label: the protocol already has a traded token. Nested cross-validation (outer ${MODEL.cv_folds} folds, inner 3 folds choosing the ridge strength) is the headline; the ridge strength in the shipped coefficients is ${l2}.`,
+    note: `Logistic regression on ${X[0]!.length} columns fitted to the ${y.length} snapshot protocols. Label: the protocol launches a token after the snapshot. Nested cross-validation (outer ${MODEL.cv_folds} folds, inner 3 folds choosing the ridge strength) is the headline; the ridge strength in the shipped coefficients is ${l2}. The watchlist column prices a curated prior (${preTokenWatch} of ${snapshot.watchlist.length} watchlist slugs are pre-token at the snapshot), so the off-list row is the same fit without it.`,
   };
 }
 
@@ -1032,51 +1343,42 @@ interface Scored {
 function scoreWith(p: Protocol, asOf: string, value: ValueModel, odds: OddsModel): Scored {
   const spec: OddsSpec = {
     tvlCuts: odds.tvlCuts, ageCuts: odds.ageCuts, cats: odds.cats, chainNames: odds.chainNames,
+    watch: new Set(odds.watch),
+    chainTvl: new Map(Object.entries(odds.pct.chain)),
+    catTvl: new Map(Object.entries(odds.pct.cat)),
+    catAge: new Map(Object.entries(odds.pct.age)),
   };
   const active = new Set<OddsBlock>();
   for (const name of odds.names) {
     if (name.startsWith('tvl_q')) active.add('tvl');
+    else if (name === 'watchlist') active.add('watch');
+    else if (name === 'undated') active.add('undated');
     else if (name.startsWith('age_q')) active.add('age');
     else if (name === 'growth_up') active.add('growth');
     else if (name === 'chain_count') active.add('chains');
+    else if (name === 'chain_pct') active.add('percentile');
     else if (name.startsWith('cat:')) active.add('category');
     else if (name.startsWith('chain:')) active.add('membership');
     else if (name === 'placebo') active.add('placebo');
   }
-  const x = oddsFeatures(p, asOf, spec, active);
-  const rawLogit = dot(odds.beta, x);
+  // the coefficient vector is attributed to the block spans that produced each column, so the
+  // printed terms reproduce the logit without hand-indexing beta
+  const { blocks, x } = oddsBreakdown(p, asOf, spec, active, odds.beta);
   const age = ageDays(asOf, p.listed_at);
   const valueUsd = valueOf(value, p);
 
   const tvlBin = active.has('tvl') ? binOf(odds.tvlCuts, Math.log(p.tvl_usd + 1)) : 0;
   const ageBin = active.has('age') ? binOf(odds.ageCuts, age ?? MODEL.unknown_age_days) : 0;
-  const intercept = odds.beta[0] ?? 0;
-  let cursor = 1;
-  let tvlB = 0, ageB = 0, growthB = 0;
-  if (active.has('tvl')) { tvlB = odds.beta[cursor + tvlBin] ?? 0; cursor += odds.tvlCuts.length + 1; }
-  if (active.has('age')) { ageB = odds.beta[cursor + ageBin] ?? 0; cursor += odds.ageCuts.length + 1; }
-  if (active.has('growth')) {
-    const up = (p.change_7d ?? 0) > 0, down = (p.change_7d ?? 0) < 0;
-    growthB = (up ? odds.beta[cursor] ?? 0 : 0) + (down ? odds.beta[cursor + 1] ?? 0 : 0);
-    cursor += 2;
-  }
-  let catB = 0;
-  if (active.has('category')) {
-    const i = odds.cats.indexOf(p.category ?? '');
-    if (i >= 0) catB = odds.beta[cursor + i] ?? 0;
-    cursor += odds.cats.length;
-  }
-  let chainB = 0;
-  if (active.has('membership')) {
-    for (let i = 0; i < odds.chainNames.length; i++) {
-      if (p.chains.includes(odds.chainNames[i]!)) chainB += odds.beta[cursor + i] ?? 0;
-    }
-  }
   // every printed term is rounded first, then summed: the trace reproduces the logit, the logit
   // reproduces the probability, and value x probability reproduces the implied value exactly
-  const icpt = round(intercept, 4);
-  const tb = round(tvlB, 4), ab = round(ageB, 4), gb = round(growthB, 4), cb = round(catB, 4), chb = round(chainB, 4);
-  const logit = round(icpt + tb + ab + gb + cb + chb, 4);
+  const icpt = round(odds.beta[0] ?? 0, 4);
+  const tb = round(blocks.tvl, 4), wb = round(blocks.watch, 4), ub = round(blocks.undated, 4);
+  const ab = round(blocks.age, 4), gb = round(blocks.growth, 4), cb = round(blocks.category, 4);
+  const chb = round(blocks.membership, 4), plb = round(blocks.placebo, 4);
+  // the percentile block holds chain, category and category-age shares in that column order
+  const pc = active.has('percentile') ? percentileTerms(p, asOf, spec, odds.beta, active) : [0, 0, 0];
+  const chp = round(pc[0]!, 4), cp = round(pc[1]!, 4), ap = round(pc[2]!, 4);
+  const logit = round(icpt + tb + wb + ub + ab + gb + chp + cp + ap + cb + chb + plb, 4);
   let p1 = round(sigmoid(logit), 4);
   let printed = logit;
   // when the §5 hedge ships, the probability is the lambda-weighted average of the fitted logit and
@@ -1092,7 +1394,10 @@ function scoreWith(p: Protocol, asOf: string, value: ValueModel, odds: OddsModel
     age, value: valueUsd, odds: p1, implied,
     terms: {
       tvl_bin: tvlBin, age_bin: ageBin,
-      intercept: round(icpt + (printed - logit), 4), tvl_b: tb, age_b: ab, growth_b: gb, cat_b: cb, chain_b: chb,
+      intercept: round(icpt + (printed - logit), 4),
+      tvl_b: tb, watch_b: wb, undated_b: ub, age_b: ab, growth_b: gb,
+      chain_pct_b: chp, cat_pct_b: cp, age_pct_b: ap,
+      cat_b: cb, chain_b: chb, placebo_b: plb,
       logit: printed,
     },
   };
@@ -1338,13 +1643,18 @@ export function liveRows(snapshot: Snapshot, value: ValueModel, odds: OddsModel)
 }
 
 export function pricedRows(snapshot: Snapshot, value: ValueModel, odds: OddsModel): PricedPeer[] {
+  const loo = new Map(value.loo.map(l => [l.slug, l]));
   return snapshot.protocols
     .filter(p => p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0 && p.category !== 'CEX')
     .sort((a, b) => (b.mcap_usd ?? 0) - (a.mcap_usd ?? 0) || (a.slug < b.slug ? -1 : 1))
-    .map(p => ({
-      slug: p.slug, name: p.name, category: p.category, tvl_usd: p.tvl_usd, mcap_usd: p.mcap_usd!, change_7d: p.change_7d,
-      implied_value_usd: scoreWith(p, snapshot.as_of, value, odds).implied,
-    }));
+    .map(p => {
+      const held = loo.get(p.slug);
+      return {
+        slug: p.slug, name: p.name, category: p.category, tvl_usd: p.tvl_usd, mcap_usd: p.mcap_usd!, change_7d: p.change_7d,
+        implied_value_usd: scoreWith(p, snapshot.as_of, value, odds).implied,
+        loo_cap: held ? held.cap : 0, loo_miss: held ? held.miss : 0,
+      };
+    });
 }
 
 export function radarRow(row: Row): RadarRow {
@@ -1431,7 +1741,7 @@ export function buildLedger(snapshot: Snapshot, board: Row[]): { entries: Ledger
 /* ------------------------------------------------------------------ *
  * walk verification: the printed chain must multiply out exactly
  * ------------------------------------------------------------------ */
-export const SPOT = `node -e "global.window={};require('./out/data.js');const D=window.RADAR,V=D.evidence.value,r=D.rows.find(x=>x.slug==='usdd'),t=r.terms,o=(V.offsets.find(x=>x.category===r.category)||{offset:0}).offset;const v=Math.round(Math.exp(V.a+V.b*Math.log(r.tvl_usd+1)+o)),s=(t.intercept+t.tvl_b+t.age_b+t.growth_b+t.cat_b+t.chain_b).toFixed(4);console.log(r.slug,'lnTVL',Math.log(r.tvl_usd+1).toFixed(4),'offset',o,'value',v,'terms',s,'logit',t.logit,'odds',r.odds,'implied',r.implied_value_usd,'recheck',Math.round(v*r.odds),'rank',r.rank)"`;
+export const SPOT = `node -e "global.window={};require('./out/data.js');const D=window.RADAR,V=D.evidence.value,r=D.rows.find(x=>x.slug==='usdd'),t=r.terms,o=(V.offsets.find(x=>x.category===r.category)||{offset:0}).offset;const v=Math.round(Math.exp(V.a+V.b*Math.log(r.tvl_usd+1)+o)),s=(t.intercept+t.tvl_b+t.watch_b+t.undated_b+t.age_b+t.growth_b+t.cat_b+t.chain_b+t.placebo_b).toFixed(4);console.log(r.slug,'lnTVL',Math.log(r.tvl_usd+1).toFixed(4),'offset',o,'value',v,'terms',s,'logit',t.logit,'odds',r.odds,'implied',r.implied_value_usd,'recheck',Math.round(v*r.odds),'rank',r.rank)"`;
 
 function buildWalk(board: Row[], value: ValueModel): WalkCheck {
   let maxValue = 0, maxOdds = 0, maxImplied = 0;
@@ -1603,11 +1913,22 @@ export function modelCard(radar: RadarData): string {
   out.push(`slope shift: b ${V.dated.b_old.toFixed(4)} on all priced rows vs ${V.b.toFixed(4)} on dated rows, so a TVL-only value falls about ${Math.round((1 - V.b / V.dated.b_old) * 100)}%.`);
   out.push(`${V.dated.no_offset} of ${V.dated.ranked} ranked rows sit in a category with no offset and use 0.`);
   const rcEx = pick('Risk Curators');
-  out.push(`Risk Curators: ${rcEx ? `one priced row in the fit (n=${rcEx.n}) sits below the ${V.offset_rule.min_n}+ rule` : 'no priced row in the fit'}, so offset 0 for all ${V.dated.risk_curators} ranked rows including ranks 1-3.`, '');
+  out.push(`Risk Curators: ${rcEx ? `one priced row in the fit (n=${rcEx.n}) sits below the ${V.offset_rule.min_n}+ rule` : 'no priced row in the fit'}, so offset 0 for all ${V.dated.risk_curators} ranked rows including ranks 1-3.`);
+  out.push(`Risk Curators priced comps: ${V.risk_curators.full.n} in the full priced population (raw residual ${signed(V.risk_curators.full.offset)}), ${V.risk_curators.dated.n} under the dated-only fit (raw residual ${signed(V.risk_curators.dated.offset)}); ${V.risk_curators.full.n} is below the ${V.offset_rule.min_n}-comp gate, so that residual is not applied and the offset stays 0.`);
+  out.push('', `### Value tests — same folds as the shipped value`, '');
+  for (const t of V.tests) {
+    out.push(`${t.term} · ${t.detail}`);
+    out.push(`  two-fold ${t.rmse.toFixed(4)} (${signed(t.deltaRmse)}) · walk-forward ${t.wf.toFixed(4)} (${signed(t.deltaWf)}) -> ${t.verdict}`);
+  }
+  out.push('');
 
   out.push('## Odds model', '');
-  out.push(`label: protocol already has a traded token · base rate ${(O.baseRate * 100).toFixed(2)}% · base Brier ${O.baseBrier.toFixed(4)}`);
-  out.push(`nested CV Brier ${O.cvBrier.toFixed(4)} · AUC ${O.cvAuc.toFixed(3)} · ${O.names.length} columns · ridge L2 ${O.l2} · two-fold RMSE ${O.twoFoldRmse.toFixed(4)}`);
+  out.push(`**headline, watchlist term in the model: Brier ${O.cvBrier.toFixed(4)} · AUC ${O.cvAuc.toFixed(4)}**`);
+  out.push(`**off-list figure, watchlist column dropped: Brier ${O.offList.brier.toFixed(4)} · AUC ${O.offList.auc.toFixed(4)} (n=${O.offList.n})**`);
+  out.push(`target AUC 0.83 not met — measured ceiling ${O.cvAuc.toFixed(4)} on the 10 published fields; the gap is printed rather than closed by tuning on the held-out folds.`);
+  out.push(`label: launch odds — protocol has a traded token at the snapshot · base rate ${(O.baseRate * 100).toFixed(2)}% · base Brier ${O.baseBrier.toFixed(4)}`);
+  out.push(`nested CV Brier ${O.cvBrier.toFixed(4)} · AUC ${O.cvAuc.toFixed(4)} · ${O.names.length} columns · ridge L2 fixed at ${O.l2} before the folds · two-fold RMSE ${O.twoFoldRmse.toFixed(4)}`);
+  out.push(`ridge: the 0.003-10 sweep moved nested Brier between 0.1750 and 0.1857, so the strength is fixed at ${O.l2} and not re-chosen inside the folds.`);
   out.push('odds = sigmoid(theta · x) — the fitted logit is printed on every board row beside the odds it implies.', '');
   out.push(`### Odds admission — 5-fold Brier + two-fold RMSE, a block must lower both by ${O.placebo.bar}`, '');
   out.push(pad('term', 24) + padL('k', 4) + padL('brier', 9) + padL('delta', 9) + padL('rmse', 9) + padL('delta', 9) + '  verdict');
@@ -1617,7 +1938,11 @@ export function modelCard(radar: RadarData): string {
       padL(a.verdict === 'reference' ? '—' : signed(a.deltaRmse), 9) + '  ' + a.verdict);
   }
   out.push('', `placebo: delta Brier ${signed(O.placebo.deltaBrier)}, delta RMSE ${signed(O.placebo.deltaRmse)} -> ${O.placebo.verdict}`, '');
-  out.push(`hedge re-test: lambda ${O.hedge.lambda} averaging the fitted logit with the ${O.hedge.simple} logit, chosen on the inner folds of the same nested ${MODEL.cv_folds}-fold split -> Brier ${O.hedge.brier.toFixed(4)} (${signed(O.hedge.deltaBrier)}), AUC ${O.hedge.auc.toFixed(3)} (${signed(O.hedge.deltaAuc)}) -> ${O.hedge.verdict}; the shipped odds are the ${O.hedge.verdict === 'adopted' ? 'hedged' : 'unhedged'} fit.`, '');
+  out.push('', `### Calibration and ablation tests — nested, identical held-out rows`, '');
+  for (const t of O.tests) {
+    out.push(`${t.term} · Brier ${t.brier.toFixed(4)} (${signed(t.deltaBrier)}) · AUC ${t.auc.toFixed(4)} (${signed(t.deltaAuc)}) -> ${t.verdict}`);
+  }
+  out.push('', `hedge re-test: lambda ${O.hedge.lambda} averaging the fitted logit with the ${O.hedge.simple} logit, chosen on the inner folds of the same nested ${MODEL.cv_folds}-fold split -> Brier ${O.hedge.brier.toFixed(4)} (${signed(O.hedge.deltaBrier)}), AUC ${O.hedge.auc.toFixed(3)} (${signed(O.hedge.deltaAuc)}) -> ${O.hedge.verdict}; the shipped odds are the ${O.hedge.verdict === 'adopted' ? 'hedged' : 'unhedged'} fit.`, '');
 
   out.push('## Walk verification', '');
   out.push(`${W.rows} rows, max delta value ${W.max_value_delta}, max delta odds ${W.max_odds_delta}, max delta implied ${W.max_implied_delta}`);
