@@ -37,9 +37,8 @@ export interface FarmConstants {
   kill_tvl_drop_pct: number;
   kill_drawdown_pct: number;
   step_count: number;
-  hurdle_per_hour: number;
-  marginal_per_hour: number;
   carry_pct: number;
+  farm_carry_mult: number;
 }
 export interface ValueFactors { p10: number; p25: number; p50: number; p75: number; p90: number }
 export interface Coverage { band50: number; band80: number; n: number }
@@ -184,6 +183,13 @@ export interface Row extends Protocol {
   farm_weeks: number;
   farm_gross_usd: number;
   farm_fees_usd: number;
+  farm_carry_usd: number;
+  farm_net_usd: number;
+  farm_exposure_usd: number;
+  farm_chain: string;
+  farm_eth_gas_usd: number;
+  farm_step_be: number[];
+  farm_be_cum: number[];
   farm_hours: number;
   net_per_hour: number;
   farm_break_even_share: number;
@@ -207,6 +213,9 @@ export interface RadarRow {
   farm_steps: string[]; farm_tx: number[]; farm_gas_usd: number[]; farm_tier: 'Farm now' | 'Marginal' | 'Skip';
   farm_ticket_usd: number; farm_hold_days: number; farm_weeks: number;
   farm_gross_usd: number; farm_fees_usd: number; farm_hours: number; net_per_hour: number;
+  farm_carry_usd: number; farm_net_usd: number; farm_exposure_usd: number;
+  farm_chain: string; farm_eth_gas_usd: number;
+  farm_step_be: number[]; farm_be_cum: number[];
   farm_break_even_share: number;
   rank_p10: number; rank_p25: number; rank_p50: number; rank_p75: number; rank_p90: number;
   value_p10: number; value_p25: number; value_p50: number; value_p75: number; value_p90: number;
@@ -257,9 +266,9 @@ export const FARM: FarmConstants = Object.freeze({
   ticket_usd: 5000, max_concurrent: 4, reserve_usd: 5000, drop_share: 0.1,
   setup_minutes: 60, weekly_minutes: 10,
   kill_tvl_drop_pct: 35, kill_drawdown_pct: 35, step_count: 8,
-  hurdle_per_hour: 25, marginal_per_hour: 10, carry_pct: 4.3,
+  carry_pct: 4.3, farm_carry_mult: 1,
 });
-export const MODEL_VERSION = 'radar-11';
+export const MODEL_VERSION = 'radar-12';
 const DAY = 86_400_000;
 const clamp = (n: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, n));
 const round = (n: number, d: number): number => { const f = 10 ** d; return Math.round(n * f) / f; };
@@ -1545,7 +1554,7 @@ export function score(p: Protocol, asOf: string, value: ValueModel, odds: OddsMo
 /* ------------------------------------------------------------------ *
  * farm economics: per-chain gas, per-step transaction counts, verdict tiers
  * ------------------------------------------------------------------ */
-interface ChainGas { tx: number; approve: number; bridge: number }
+export interface ChainGas { tx: number; approve: number; bridge: number }
 const CHAIN_GAS: Record<string, ChainGas> = {
   Ethereum: { tx: 6, approve: 4, bridge: 12 },
   Arbitrum: { tx: 0.25, approve: 0.15, bridge: 2.5 },
@@ -1625,10 +1634,21 @@ const gasFor = (chain: string): ChainGas => CHAIN_GAS[chain] ?? { tx: 1.2, appro
 const holdDaysFor = (age: number | null): number => (age === null ? 30 : age < 180 ? 60 : age < 365 ? 45 : 30);
 const weeksFor = (holdDays: number): number => Math.ceil(holdDays / 7);
 const pctText = (share: number): string => `${round(share * 100, 2)}%`;
+/* The plan is priced on the cheapest chain the protocol is listed on, because gas is paid per
+   transaction: the same eight steps cost $0.10 on Algorand and $62.00 on Ethereum. */
+export const cheapestChain = (chains: string[]): string => {
+  const known = chains.filter(c => CHAIN_GAS[c] !== undefined);
+  if (known.length === 0) return chains[0] ?? '';
+  return known.reduce((best, c) => (gasFor(c).tx < gasFor(best).tx ? c : best), known[0]!);
+};
+export const chainGas = (chain: string): ChainGas => gasFor(chain);
+/* steps 1-5 are set-up on day 0, step 6 is the hold, steps 7-8 land at the exit day: the carry
+   hurdle accrues to the day each step happens, so every step's break-even has its own carrying cost */
+const stepCarryShare = (holdDays: number): number[] => [0, 0, 0, 0, 0, holdDays, holdDays, holdDays].map(d => d / holdDays);
 
 function farmPlan(p: Protocol, age: number | null, implied: number, floorUsd: number) {
   const category = (p.category ?? '').toLowerCase();
-  const chain = p.chains[0] || 'its main chain';
+  const chain = cheapestChain(p.chains) || 'its main chain';
   const gas = gasFor(chain);
   const holdDays = holdDaysFor(age);
   const weeks = weeksFor(holdDays);
@@ -1636,29 +1656,45 @@ function farmPlan(p: Protocol, age: number | null, implied: number, floorUsd: nu
 
   // eight steps, each with an explicit transaction count and gas figure
   const tx = [1, 1, 0, isBridge ? 1 : 2, 0, weeks, 1, 1];
-  const stepGas = [
-    gas.tx,
-    gas.tx,
+  const gasListFor = (cg: ChainGas): number[] => [
+    cg.tx,
+    cg.tx,
     0,
-    isBridge ? gas.bridge : gas.approve + gas.tx,
-    gas.tx * weeks,
-    gas.tx,
-    gas.approve,
+    isBridge ? cg.bridge : cg.approve + cg.tx,
+    0,
+    cg.tx * weeks,
+    cg.tx,
+    cg.approve,
   ];
-  const gasList = [stepGas[0]!, stepGas[1]!, 0, stepGas[3]!, 0, stepGas[4]!, stepGas[5]!, stepGas[6]!];
+  const gasList = gasListFor(gas);
   const fees = round(gasList.reduce((a, b) => a + b, 0), 2);
+  /* the same eight steps priced on Ethereum: the figure the gas strip compares each plan against */
+  const ethFees = round(gasListFor(gasFor('Ethereum')).reduce((a, b) => a + b, 0), 2);
   const hours = round((FARM.setup_minutes + FARM.weekly_minutes * weeks) / 60, 4);
   /* the drop share is diluted over the deeper of the pool's TVL and the admission floor, so a
      $5,000 ticket never reads as owning a bigger slice of a thin pool than it does of a $50M one */
   const denom = Math.max(1, floorUsd, p.tvl_usd);
-  const unit = implied * FARM.drop_share * (FARM.ticket_usd / denom);
+  const exposure = implied * (FARM.ticket_usd / denom);
+  const unit = exposure * FARM.drop_share;
   const gross = round(unit, 2);
-  const carry = round(FARM.ticket_usd * FARM.carry_pct / 100 * (hours / 8760), 2);
-  const net = gross - fees - carry;
-  const breakEven = unit > 0 ? fees / (unit / FARM.drop_share) : 1;
+  /* the deposit's alternative: 4.3% a year in T-bills, pro rata over the hold, priced on the
+     $5,000 deposit rather than on hands-on hours. It is a cost the farm has to clear. */
+  const carry = round(FARM.ticket_usd * FARM.carry_pct / 100 * (holdDays / 365), 2);
+  const net = round(gross - fees - carry, 2);
+  /* break-even drop share: the realised share at which gross covers gas plus the carry hurdle */
+  const breakEven = exposure > 0 ? (fees + carry) / exposure : 1;
+  const shareAt = (cost: number): number => (exposure > 0 ? cost / exposure : 1);
+  const carryAt = stepCarryShare(holdDays).map(f => carry * f);
+  const stepBe = gasList.map((g, i) => shareAt(g + carryAt[i]!));
+  let cumGas = 0, cumCarry = 0;
+  const beCum = gasList.map((g, i) => {
+    cumGas += g;
+    cumCarry = Math.max(cumCarry, carryAt[i]!);
+    return shareAt(cumGas + cumCarry);
+  });
   const perHour = round(net / hours, 2);
-  const tier: 'Farm now' | 'Marginal' | 'Skip' = perHour >= FARM.hurdle_per_hour ? 'Farm now'
-    : perHour >= FARM.marginal_per_hour ? 'Marginal' : 'Skip';
+  const tier: 'Farm now' | 'Marginal' | 'Skip' = net >= FARM.farm_carry_mult * carry ? 'Farm now'
+    : net >= 0 ? 'Marginal' : 'Skip';
 
   const g = (n: number): string => `$${round(n, 2).toFixed(2)}`;
   let action: string;
@@ -1683,15 +1719,17 @@ function farmPlan(p: Protocol, age: number | null, implied: number, floorUsd: nu
   const steps = [
     `Create a dedicated wallet, verify ${p.name}'s application from its own documentation, and keep the recovery phrase offline. Cost: ${g(gas.tx)} gas on ${chain} (1 transaction). Time: 5 minutes.`,
     `Size one position at $5,000 and cap the book at ${FARM.max_concurrent} open positions ($20,000 deployed, $5,000 held back as reserve). Cost: ${g(gas.tx)} transfer gas (1 transaction). Time: 15 minutes.`,
-    `Entry gate: enter only if ${p.name}'s 7-day TVL change is above −10% and the drop share on offer clears ${pctText(breakEven)}, the level at which the ${g(fees)} in gas is covered. Cost: $0 (no transaction). Time: 5 minutes.`,
+    `Entry gate: enter only if ${p.name}'s 7-day TVL change is above −10% and the drop share on offer clears ${pctText(breakEven)}, the level at which the ${g(fees)} of gas plus the ${g(carry)} carry hurdle is covered. Cost: $0 (no transaction). Time: 5 minutes.`,
     action,
     `Log the deposit transaction, pool or vault address, entry drop share and position size in a private sheet. Cost: $0 (no transaction). Time: 5 minutes.`,
     `Hold at least ${holdDays} days and make one genuine supported action each week — ${weeks} weekly actions. Cost: ${g(gas.tx * weeks)} gas on ${chain} (${weeks} transactions). Time: 10 minutes weekly.`,
-    `Exit at day ${holdDays} or as soon as the realised drop share reaches ${pctText(breakEven * 2)} (twice break-even), whichever comes first, and withdraw to USDC. Cost: ${g(gas.tx)} gas (1 transaction). Time: 10 minutes.`,
+    `Exit at day ${holdDays} or as soon as the realised drop share reaches ${pctText(breakEven * 2)} (twice break-even, ${g(carry)} clear of the carry hurdle), whichever comes first, and withdraw to USDC. Cost: ${g(gas.tx)} gas (1 transaction). Time: 10 minutes.`,
     `KILL rule: exit within 24 hours if ${p.name}'s TVL falls more than ${FARM.kill_tvl_drop_pct}% below the entry figure or the position is down more than ${FARM.kill_drawdown_pct}%, then revoke every approval. Cost: ${g(gas.approve)} gas (1 transaction). Time: 15 minutes.`,
   ];
   return {
-    steps, tx, gas: gasList, holdDays, weeks, fees, hours, gross, carry,
+    steps, tx, gas: gasList, holdDays, weeks, fees, hours, gross, carry, net, exposure: round(exposure, 2),
+    chain, ethFees,
+    stepBe: stepBe.map(s => round(s, 6)), beCum: beCum.map(s => round(s, 6)),
     netPerHour: perHour, tier, breakEven: round(breakEven, 6),
   };
 }
@@ -1740,6 +1778,9 @@ export function buildBoard(snapshot: Snapshot, value: ValueModel, odds: OddsMode
       farm_ticket_usd: FARM.ticket_usd, farm_hold_days: farm.holdDays,
       farm_weeks: farm.weeks, farm_gross_usd: farm.gross, farm_fees_usd: farm.fees,
       farm_hours: farm.hours, net_per_hour: farm.netPerHour, farm_break_even_share: farm.breakEven,
+      farm_carry_usd: farm.carry, farm_net_usd: farm.net, farm_exposure_usd: farm.exposure,
+      farm_chain: farm.chain, farm_eth_gas_usd: farm.ethFees,
+      farm_step_be: farm.stepBe, farm_be_cum: farm.beCum,
       rank_p10: band.rank_p10, rank_p25: band.rank_p25, rank_p50: band.rank_p50,
       rank_p75: band.rank_p75, rank_p90: band.rank_p90,
       value_p10: Math.max(1, Math.round(implied * value.factors.p10)),
@@ -1822,6 +1863,9 @@ export function radarRow(row: Row): RadarRow {
     farm_ticket_usd: row.farm_ticket_usd, farm_hold_days: row.farm_hold_days,
     farm_weeks: row.farm_weeks, farm_gross_usd: row.farm_gross_usd, farm_fees_usd: row.farm_fees_usd,
     farm_hours: row.farm_hours, net_per_hour: row.net_per_hour, farm_break_even_share: row.farm_break_even_share,
+    farm_carry_usd: row.farm_carry_usd, farm_net_usd: row.farm_net_usd, farm_exposure_usd: row.farm_exposure_usd,
+    farm_chain: row.farm_chain, farm_eth_gas_usd: row.farm_eth_gas_usd,
+    farm_step_be: row.farm_step_be, farm_be_cum: row.farm_be_cum,
     rank_p10: row.rank_p10, rank_p25: row.rank_p25, rank_p50: row.rank_p50,
     rank_p75: row.rank_p75, rank_p90: row.rank_p90,
     value_p10: row.value_p10, value_p25: row.value_p25, value_p50: row.value_p50,
@@ -2024,6 +2068,11 @@ function money(n: number): string {
 const pad = (s: string, n: number): string => (s.length >= n ? s : s + ' '.repeat(n - s.length));
 const padL = (s: string, n: number): string => (s.length >= n ? s : ' '.repeat(n - s.length) + s);
 const signed = (v: number): string => (v >= 0 ? '+' : '-') + Math.abs(v).toFixed(4);
+/* an eight-step plan on one chain: 4 single txs, 1 approve+tx action, 5 hold txs, 1 approve revoke */
+const planGasUsd = (chain: string, weeks = 5): number => {
+  const g = gasFor(chain);
+  return round(g.tx * (4 + weeks) + 2 * g.approve, 2);
+};
 
 export function modelCard(radar: RadarData): string {
   const V = radar.evidence.value, O = radar.evidence.odds, W = radar.evidence.walk, S = radar.ledger.summary;
@@ -2112,8 +2161,15 @@ export function modelCard(radar: RadarData): string {
   out.push('', 'spot check (run from the repo root after a build):', '', SPOT, '');
   out.push('## Farm economics', '');
   out.push(`ticket $${FARM.ticket_usd} · max concurrent ${FARM.max_concurrent} · reserve $${FARM.reserve_usd} · ${FARM.step_count} costed steps per plan`);
-  out.push(`gross = implied x drop share x (ticket / TVL) · carry = ticket x ${FARM.carry_pct}% x hours / 8760 · net = gross - fees - carry`);
-  out.push(`tiers: Farm now at $${FARM.hurdle_per_hour}/hr, Marginal at $${FARM.marginal_per_hour}/hr, else Skip`);
+  const tiers = { 'Farm now': 0, Marginal: 0, Skip: 0 };
+  for (const r of radar.rows) tiers[r.farm_tier] += 1;
+  out.push(`tiers over the ${radar.rows.length} ranked rows at the defaults: ${tiers['Farm now']} Farm now, ${tiers.Marginal} Marginal, ${tiers.Skip} Skip`);
+  out.push('gas is priced per transaction on the cheapest chain each protocol is listed on, not from a block-space average: step 1 is 1 tx, the hold is 5 txs at the 30-day hold, the KILL revoke is 1 approval.');
+  out.push(`  per tx this snapshot: Ethereum $${gasFor('Ethereum').tx.toFixed(2)}, Base $${gasFor('Base').tx.toFixed(2)}, Solana $${gasFor('Solana').tx.toFixed(2)}, Monad $${gasFor('Monad').tx.toFixed(2)} — the same eight steps cost $${planGasUsd('Ethereum').toFixed(2)} on Ethereum and $${planGasUsd('Algorand').toFixed(2)} on Algorand`);
+  out.push(`hurdle: the deposit earns ${FARM.carry_pct}% a year in T-bills, so a hold of the plan's own length pays carry = ticket x ${FARM.carry_pct}% x hold days / 365 ($${(FARM.ticket_usd * FARM.carry_pct / 100 * 30 / 365).toFixed(2)} at the 30-day hold on $${FARM.ticket_usd}).`);
+  out.push(`net = gross - gas - carry: it is what the farm earns over parking the same $${FARM.ticket_usd} in bills, so the tiers read off net and not off a $/hr rate.`);
+  out.push(`  Farm now when net clears a second carry (the farm beats bills by more than bills pay); Marginal when net is positive but thinner than that; Skip when the farm does not cover gas and the carry it gives up.`);
+  out.push(`break-even share = (gas + carry) / exposure, with exposure = implied x ticket / max(TVL, floor); every step carries its own break-even = (that step's gas + carry accrued to that step) / exposure.`);
   out.push(`exit: day 30 or twice break-even · KILL: TVL -${FARM.kill_tvl_drop_pct}% or position -${FARM.kill_drawdown_pct}% inside 24h`, '');
   return out.join('\n');
 }

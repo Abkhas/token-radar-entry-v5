@@ -13,7 +13,7 @@ html,body{height:100%}
 body{
   margin:0; background:var(--paper); color:var(--ink);
   font:400 15px/1.48 var(--sans);
-  display:grid; grid-template-rows:auto minmax(0,1fr) auto;
+  display:grid; grid-template-rows:auto auto minmax(0,1fr) auto;
   -webkit-font-smoothing:antialiased;
 }
 h1,h2,h3,h4{margin:0;font-weight:600}
@@ -23,7 +23,7 @@ b,strong{font-weight:600}
 
 /* ---------- masthead ---------- */
 .top{
-  display:grid; grid-template-columns:auto 1fr auto; align-items:end; gap:30px;
+  grid-row:1;display:grid; grid-template-columns:auto 1fr auto; align-items:end; gap:30px;
   padding:14px 24px 11px; border-bottom:2px solid var(--ink);
   background:var(--paper);
 }
@@ -44,9 +44,10 @@ b,strong{font-weight:600}
 .stamp b{color:var(--ink-2);font-weight:600}
 
 /* ---------- shell ---------- */
-main{padding:12px 24px 0;overflow:auto;min-height:0}
+main{grid-row:3;padding:0 24px;overflow:auto;min-height:0}
+main>*:first-child{margin-top:12px}
 .foot{
-  display:flex;justify-content:space-between;align-items:center;gap:20px;
+  grid-row:4;display:flex;justify-content:space-between;align-items:center;gap:20px;
   padding:8px 24px;border-top:1px solid var(--rule-2);
   font:400 11.5px/1.35 var(--sans);color:var(--muted);background:var(--paper-2);
 }
@@ -397,7 +398,7 @@ table.grid tr:last-child td{border-bottom:0}
 .drow.audrow>.wcol{align-content:stretch}
 .drow.audrow>.wcol>.panel{height:100%}
 .drow.audrow>.wcol:last-child{grid-column:1/-1}
-/* the grid takes the audit width: the matrix on the left, the break-even / gas / hurdle identity it is
+/* the grid takes the audit width: the matrix on the left, the break-even / gas / carry identity it is
    read against beside it, so the second row of the block has no hole and no column is stretched */
 .drow.audrow>.wcol:last-child .panel{display:grid;grid-template-columns:minmax(0,640px) minmax(0,1fr);column-gap:26px}
 .drow.audrow>.wcol:last-child .panel>h3{grid-column:1/-1}
@@ -553,6 +554,26 @@ table.peers td.cat{font:400 10px/1.3 var(--sans);color:var(--muted);white-space:
 .farmnet b{display:block;margin-top:2px;font:600 15px/1.1 var(--mono);font-variant-numeric:tabular-nums;color:var(--ink)}
 .farmnet .neg b{color:var(--ox)}
 .farmnet .tot{background:var(--paper-2)}
+/* v25: the three gas lanes the plan is read against — this row's cheapest chain, the cheapest plan on
+   the board, and the Ethereum counterfactual whose $62.00 bill is the one the old hurdle hid */
+.gasstrip{display:grid;grid-template-columns:repeat(3,1fr);gap:0;margin-top:9px;border:1px solid var(--rule-2);background:var(--paper)}
+.gasstrip .glane{padding:5px 10px;border-left:1px solid var(--rule);min-width:0}
+.gasstrip .glane:first-child{border-left:0}
+.glane span{display:block;font:400 9px/1.25 var(--sans);letter-spacing:.05em;text-transform:uppercase;color:var(--muted);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.glane b{display:block;margin-top:2px;font:600 17px/1.1 var(--mono);font-variant-numeric:tabular-nums;color:var(--ink)}
+.glane.own{background:#F7EFE2}
+.glane.own b{color:var(--ox)}
+table.farmsteps td.x{width:auto;display:block;padding-right:0;font:400 9.5px/1.25 var(--sans);color:var(--muted);letter-spacing:.02em}
+table.farmsteps td.be{color:var(--ink-2)}
+table.farmsteps td.be:first-of-type{font-weight:600}
+.exitx u{display:block;margin-top:2px;font:500 10.5px/1.2 var(--sans);text-decoration:none;color:var(--ink-2);letter-spacing:.01em}
+/* v25: the brief's bar (Brier 0.165, AUC 0.84, miss x2.20), printed where the cards are so a missed
+   target is read next to the number that missed it, not buried in the model card */
+.targets{margin-top:7px;padding:5px 12px;border:1px solid var(--rule-2);border-left:2px solid var(--ox);background:#F7EEE7;
+  font:400 11.5px/1.45 var(--sans);color:var(--ink-2)}
+.targets b{color:var(--ink);font-weight:600}
+.targets b.no{color:var(--ox);letter-spacing:.04em;text-transform:uppercase;font-size:10.5px}
 table.sens td{padding-top:1.5px;padding-bottom:1.5px}
 table.sens td.neg{color:var(--ox)}
 table.sens td.zero{color:var(--muted)}
@@ -567,8 +588,8 @@ table.sens tr.zero td:first-child{color:var(--ink)}
 .fdmain{min-width:0;overflow:hidden}
 .fdmain table.board td,.fdmain table.board th{padding-left:7px;padding-right:7px}
 .fdmain table.board td.rank small.rr{font-size:8.5px}
-.fdmain .vcell{width:168px}
-.fdmain .vcell .rb{width:150px}
+.fdmain .vcell{width:156px}
+.fdmain .vcell .rb{width:140px}
 /* v24: the filtered view fits five farm rows on the first screen without shrinking type */
 main:has(.fdrow) .split{margin-bottom:10px}
 main:has(.fdrow) .tools{padding:4px 0 2px}
@@ -576,11 +597,25 @@ main:has(.fdrow) .vline{margin-bottom:3px;padding:2px 14px}
 main:has(.fdrow) .fdrow{margin-top:4px}
 main:has(.fdrow) .fdrow table.board td{padding-top:4px;padding-bottom:4px}
 main:has(.fdrow) .fdrow table.board .vcell{padding-top:2px;padding-bottom:2px}
+/* v25: the board line is a shell row of its own above the scrolling list, so a reader deep in the list
+   keeps the board's counts, its measured scores, or the filter's own scope in frame, and no row can
+   paint over it */
+.pinbar{grid-row:2;display:flex;align-items:center;gap:7px;flex-wrap:nowrap;overflow:hidden;
+  padding:6px 24px;border-bottom:1px solid var(--rule-2);background:var(--paper-2);
+  font:400 12px/1.35 var(--sans);color:var(--ink-2);white-space:nowrap}
+.pinbar[hidden]{display:none}
+.pinbar b{font:600 11.5px/1 var(--mono);color:var(--ink);font-variant-numeric:tabular-nums}
+.pinbar b.t{font:600 10px/1 var(--sans);letter-spacing:.12em;text-transform:uppercase;color:var(--green)}
+.pinbar b.no{color:var(--ox)}
+.pinbar .sep{color:var(--rule-2)}
 .fdside{min-width:0}
 .fdside .panel{padding:9px 11px;margin-bottom:10px}
 .fdside .panel h3{font-size:12px;line-height:1.3}
 .fdside .panel h3 span{display:block;margin-top:2px}
 .fdside .mrow{grid-template-columns:1fr 62px 58px 76px;gap:7px;font-size:12px}
+/* one queue column in the side panel: two columns fit the wide footer strip, not a 330px rail */
+.fdside .qgrid{grid-template-columns:minmax(0,1fr)}
+.fdside .qrow{grid-template-columns:18px minmax(0,1fr) auto auto;gap:7px;font-size:12.5px}
 .mcut{margin:5px 0 3px;padding:3px 0;border-top:1px dashed var(--ox);border-bottom:1px dashed var(--ox);
   font:600 9.5px/1.35 var(--sans);letter-spacing:.06em;text-transform:uppercase;color:var(--ox);text-align:center}
 .unk{display:inline-block;padding:1px 6px;border:1px solid #C4907A;background:#F7EEE7;

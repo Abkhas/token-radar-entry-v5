@@ -1,4 +1,4 @@
-# Token Radar radar-11 — model card
+# Token Radar radar-12 — model card
 
 snapshot 2026-11-14 · 758 protocols · 198 ranked · 416 live · 144 set aside
 
@@ -122,6 +122,11 @@ node -e "global.window={};require('./out/data.js');const D=window.RADAR,V=D.evid
 ## Farm economics
 
 ticket $5000 · max concurrent 4 · reserve $5000 · 8 costed steps per plan
-gross = implied x drop share x (ticket / TVL) · carry = ticket x 4.3% x hours / 8760 · net = gross - fees - carry
-tiers: Farm now at $25/hr, Marginal at $10/hr, else Skip
+tiers over the 198 ranked rows at the defaults: 24 Farm now, 41 Marginal, 133 Skip
+gas is priced per transaction on the cheapest chain each protocol is listed on, not from a block-space average: step 1 is 1 tx, the hold is 5 txs at the 30-day hold, the KILL revoke is 1 approval.
+  per tx this snapshot: Ethereum $6.00, Base $0.12, Solana $0.01, Monad $0.02 — the same eight steps cost $62.00 on Ethereum and $0.10 on Algorand
+hurdle: the deposit earns 4.3% a year in T-bills, so a hold of the plan's own length pays carry = ticket x 4.3% x hold days / 365 ($17.67 at the 30-day hold on $5000).
+net = gross - gas - carry: it is what the farm earns over parking the same $5000 in bills, so the tiers read off net and not off a $/hr rate.
+  Farm now when net clears a second carry (the farm beats bills by more than bills pay); Marginal when net is positive but thinner than that; Skip when the farm does not cover gas and the carry it gives up.
+break-even share = (gas + carry) / exposure, with exposure = implied x ticket / max(TVL, floor); every step carries its own break-even = (that step's gas + carry accrued to that step) / exposure.
 exit: day 30 or twice break-even · KILL: TVL -35% or position -35% inside 24h

@@ -112,8 +112,10 @@ function go(patch) {
 
 /* ---------------- farm economics (mirrors lib/model.ts farmPlan) ---------------- */
 const holdFor = (r, h) => Math.max(h, r.farm_hold_days);
+/* the eight steps on the row's own chain: step 6 is the weekly compound, costed at the slider's hold;
+   every other step is fixed by the plan's transaction count, so the gas bill moves only with the hold */
 function econ(r, drop, hold) {
-  const weeks = Math.ceil(holdFor(r, hold) / 7);
+  const days = holdFor(r, hold), weeks = Math.ceil(days / 7);
   const tx = r.farm_tx.slice(), gas = r.farm_gas_usd.slice();
   gas[5] = r2(gas[0] * weeks);
   tx[5] = weeks;
@@ -122,22 +124,39 @@ function econ(r, drop, hold) {
   /* the ticket's slice of the pool is diluted over the deeper of its TVL and the $50M admission
      floor, exactly as lib/model.ts farmPlan does — below the floor the pool is priced as $50M deep */
   const denom = Math.max(1, FLOOR, r.tvl_usd);
-  const unit = r.implied_value_usd * (drop / 100) * (S.cap / denom);
-  const gross = r2(unit);
-  const carry = r2(S.cap * F.carry_pct / 100 * (hours / 8760));
-  const net = gross - fees - carry;
+  const exposure = r.implied_value_usd * (S.cap / denom);
+  const gross = r2(exposure * (drop / 100));
+  /* the deposit's alternative: 4.3% a year in T-bills, pro rata over the hold — a cost the farm has
+     to clear, not a rate the page prints beside the net */
+  const carry = r2(S.cap * F.carry_pct / 100 * (days / 365));
+  const net = r2(gross - fees - carry);
   const perHour = r2(net / hours);
-  const be = unit > 0 ? r6(fees / (unit / (drop / 100))) : 1;
-  const tier = perHour >= F.hurdle_per_hour ? 'Farm now' : perHour >= F.marginal_per_hour ? 'Marginal' : 'Skip';
-  /* the same row on the double ticket: gross and carry scale, gas does not */
-  const unit10 = r.implied_value_usd * (drop / 100) * (2 * S.cap / denom);
-  const carry10 = 2 * S.cap * F.carry_pct / 100 * (hours / 8760);
-  const net10 = r2(unit10 - fees - carry10), perHour10 = r2(net10 / hours);
-  return { weeks, tx, gas, fees, hours, unit, gross, carry, net, perHour, be, tier, net10, perHour10 };
+  const be = exposure > 0 ? r6((fees + carry) / exposure) : 1;
+  const tier = net >= F.farm_carry_mult * carry ? 'Farm now' : net >= 0 ? 'Marginal' : 'Skip';
+  /* per-step break-even: that step's own gas plus the carry accrued by the day the step happens */
+  const at = [0, 0, 0, 0, 0, carry, carry, carry];
+  const stepBe = gas.map((g, i) => (exposure > 0 ? r6((g + at[i]) / exposure) : 1));
+  let cumGas = 0, cumCarry = 0;
+  const beCum = gas.map((g, i) => {
+    cumGas = r2(cumGas + g);
+    cumCarry = Math.max(cumCarry, at[i]);
+    return exposure > 0 ? r6((cumGas + cumCarry) / exposure) : 1;
+  });
+  /* the same row on the double ticket: gross and carry scale with the deposit, gas does not */
+  const expo10 = r.implied_value_usd * ((2 * S.cap) / denom);
+  const net10 = r2(expo10 * (drop / 100) - fees - 2 * carry), perHour10 = r2(net10 / hours);
+  return { days, weeks, tx, gas, fees, hours, exposure, gross, carry, net, perHour, be, tier, stepBe, beCum, net10, perHour10 };
 }
-/* one ticket's 1% of this protocol's TVL, and the drop share that pays a rate per hands-on hour */
+/* one ticket's gross on a 1.00 drop share: the unit every break-even below is divided by */
 const perDrop = (r) => r.implied_value_usd * (S.cap / Math.max(1, FLOOR, r.tvl_usd));
-const beAt = (r, e, rate) => (perDrop(r) > 0 ? (e.fees + e.carry + rate * e.hours) / perDrop(r) : 1);
+/* the drop share that pays gas plus k carries: k = 0 is break-even, k = 1 the Farm-now bar */
+const beFor = (e, k) => (e.exposure > 0 ? (e.fees + k * e.carry) / e.exposure : 1);
+/* the same eight steps priced on any chain, for the gas comparison strip */
+const planGas = (g, weeks) => r2(g.tx * (4 + weeks) + 2 * g.approve);
+const cheapChain = (weeks) => (D.gas || []).reduce((a, g) => {
+  const c = planGas(g, weeks);
+  return a == null || c < a.cost ? { chain: g.chain, cost: c } : a;
+}, null);
 /* one live pricing per row, at the sliders' current drop / hold / cap: the board filters, sorts and
    counts on this, never on the static farm_tier / net_per_hour baked in at the defaults */
 const pricedPre = () => ROWS.map((r) => ({ r, e: econ(r, S.drop, S.hold) }));
@@ -172,7 +191,38 @@ function cardsRow() {
       ' · 50% band ' + cov.band50.toFixed(1) + ' (stated 50 · ' + c.inSample.band50.toFixed(1) + ' · ' + c.twoFold.band50.toFixed(1) + ')') +
     card('Held-out miss', '×' + V.miss.median.toFixed(2), 'walk-forward · leave-one-out ×' + medFactor(m.loo).toFixed(2) +
       ' · flat median cap ×' + medFactor(m.flat).toFixed(2)) +
-    '</div>';
+    '</div>' +
+    /* the brief's targets, printed against the numbers above: Brier 0.165, AUC 0.84, miss x2.20.
+       None is met and no candidate cleared the dual-fold bar, so the line says both things plainly */
+    '<div class="targets"><b>Targets:</b> Brier ≤ 0.165 · AUC ≥ 0.84 · held-out miss ≤ ×2.20 — <b class="no">target not met</b>. ' +
+    'No candidate cleared both folds by 0.001 (best was a single feature at −0.0007 Brier with AUC down), so the odds and value models ship as v24\'s, numbers unchanged, ceiling reported.</div>';
+}
+/* the pinned board line: the counts and the measured numbers stay at the top of the frame while the
+   table scrolls under it, so a reader deep in the list still knows the board's size and its scores.
+   On a filtered view the same line carries the filter's own scope instead of the launch scores */
+function sbar(body) {
+  const counts = { 'Farm now': 0, Marginal: 0, Skip: 0 };
+  pricedPre().forEach((x) => { counts[x.e.tier] += 1; });
+  const sortLabel = (PRE_SORTS.filter((s) => s[0] === S.sort)[0] || [S.sort, S.sort])[1];
+  const bits = isFiltered()
+    ? ['<b class="t">Filtered</b>',
+      S.tier === 'all' ? 'all three verdicts' : '<b>' + esc(S.tier) + '</b> only',
+      '<b>' + body.n + '</b> rows match of <b>' + ROWS.length + '</b> ranked',
+      (body.n === body.total ? '' : '<b>' + (body.total - body.n) + '</b> excluded'),
+      (S.minNet > -999 ? 'net ≥ <b>$' + S.minNet.toFixed(2) + '</b>' : ''),
+      'sorted by <b>' + esc(sortLabel) + '</b>',
+      're-priced live · ' + S.drop + '% drop · $' + (S.cap / 1000).toLocaleString('en-US') + 'k ticket · ' + S.hold + '-day hold · carry ' + F.carry_pct + '%']
+    : ['<b class="t">Board</b>',
+      '<b>' + SUM.ranked + '</b> ranked of <b>' + SUM.total + '</b> protocols',
+      '<b>' + counts['Farm now'] + '</b> farm / <b>' + counts.Marginal + '</b> marginal / <b>' + counts.Skip + '</b> skip',
+      'Brier <b>' + O.cvBrier.toFixed(4) + '</b>', 'AUC <b>' + O.cvAuc.toFixed(4) + '</b>',
+      'held-out miss <b>×' + V.miss.median.toFixed(2) + '</b>',
+      'targets <b class="no">not met</b>'];
+  const pin = document.getElementById('pinbar');
+  pin.innerHTML = bits.filter(Boolean).map((x, i) => (i ? '<span class="sep">·</span>' : '') +
+    '<span>' + x + '</span>').join('');
+  pin.hidden = false;
+  return '';
 }
 function valueTerms() {
   const tag = (v) => '<span class="tier ' + (v === 'rejected' ? 't-skip' : v === 'baseline' ? 't-mid' : 't-now') + '">' +
@@ -218,7 +268,7 @@ const SORT_PRE = {
   age: (a, b) => (b.r.age_days == null ? 1e9 : b.r.age_days) - (a.r.age_days == null ? 1e9 : a.r.age_days),
   odds: (a, b) => b.r.odds - a.r.odds,
   implied: (a, b) => b.r.implied_value_usd - a.r.implied_value_usd,
-  net: (a, b) => b.e.perHour - a.e.perHour,
+  net: (a, b) => b.e.net - a.e.net,
   fees: (a, b) => b.e.fees - a.e.fees,
 };
 const SORT_LIVE = {
@@ -230,14 +280,14 @@ const SORT_LIVE = {
   odds: (a, b) => b.odds - a.odds,
   implied: (a, b) => b.implied_value_usd - a.implied_value_usd,
 };
-const PRE_SORTS = [['rank', 'board rank'], ['implied', 'implied value'], ['tvl', 'TVL'], ['change', '7-day growth'], ['age', 'days no token'], ['odds', 'launch odds'], ['net', 'net $/hr'], ['fees', 'gas fees'], ['name', 'name']];
+const PRE_SORTS = [['rank', 'board rank'], ['implied', 'implied value'], ['tvl', 'TVL'], ['change', '7-day growth'], ['age', 'days no token'], ['odds', 'launch odds'], ['net', 'net after carry'], ['fees', 'gas fees'], ['name', 'name']];
 const LIVE_SORTS = [['rank', 'group rank'], ['implied', 'implied value'], ['tvl', 'TVL'], ['mcap', 'market cap'], ['change', '7-day growth'], ['odds', 'launch odds'], ['name', 'name']];
 
 function matchPre(x) {
   const r = x.r;
   if (S.cat !== 'all' && (r.category || '') !== S.cat) return false;
   if (S.tier !== 'all' && x.e.tier !== S.tier) return false;
-  if (x.e.perHour < S.minNet) return false;
+  if (x.e.net < S.minNet) return false;
   if (!S.q) return true;
   const q = S.q.toLowerCase();
   return (r.name + ' ' + r.slug + ' ' + (r.category || '') + ' ' + r.chains.join(' ')).toLowerCase().indexOf(q) >= 0;
@@ -278,14 +328,14 @@ function preRow(x, open) {
     '<td>' + usd(r.implied_value_usd) + '</td>' +
     '<td class="left vcell"><b>' + usd(r.value_usd) + '</b>' + rangeBar(r) + '</td>' +
     '<td>' + tierTag(e.tier) + '</td>' +
-    '<td class="' + (e.perHour >= F.hurdle_per_hour ? 'pos' : e.perHour < 0 ? 'neg' : '') + '">$' + e.perHour.toFixed(2) + '</td>' +
+    '<td class="' + (e.net >= F.farm_carry_mult * e.carry ? 'pos' : e.net < 0 ? 'neg' : '') + '" title="net after gas and the 4.3% carry">$' + e.net.toFixed(2) + '</td>' +
     '</tr>';
 }
 function expandRow(r) {
   const e = econ(r, S.drop, S.hold);
   /* same break-even the panel prints: gas, carry and the $25/hr hurdle over one ticket's 1% of TVL */
   const per = r.implied_value_usd * (S.cap / Math.max(1, FLOOR, r.tvl_usd));
-  const be = per > 0 ? (e.fees + e.carry + F.hurdle_per_hour * e.hours) / per : 1;
+  const be = per > 0 ? (e.fees + e.carry) / per : 1;
   const cell = (k, v, sub) => '<div class="xc"><span>' + k + '</span><b>' + v + '</b>' + (sub ? '<i>' + sub + '</i>' : '') + '</div>';
   return '<tr class="xrow"><td colspan="11"><div class="xpanel">' +
     '<div class="xlead"><span class="xtag">Rank ' + r.rank + ' · open</span><span class="xname">' + esc(r.name) + '</span>' +
@@ -294,9 +344,9 @@ function expandRow(r) {
     cell('Value', usd(r.value_usd), usd(r.value_p25) + ' – ' + usd(r.value_p75)) +
     cell('Implied', usd(r.implied_value_usd), 'value × odds') +
     cell('Launch odds (×)', r.odds.toFixed(4), 'multiplier on value') +
-    cell('Net $/hr', '$' + e.perHour.toFixed(2), e.hours.toFixed(2) + ' h hands-on') +
+    cell('Net', '$' + e.net.toFixed(2), 'after gas and carry · ' + e.hours.toFixed(2) + ' h') +
     cell('Gas', '$' + e.fees.toFixed(2), e.tx.reduce((a, b) => a + b, 0) + ' tx over the plan') +
-    cell('Break-even', pct(be, 2), 'drop share for $' + F.hurdle_per_hour + '/hr') +
+    cell('Break-even', pct(be, 2), 'drop share that pays gas + carry') +
     '<div class="xc tag"><span>Verdict</span>' + tierTag(e.tier) + '</div>' +
     '</div>' +
     '<button class="xbtn" id="xclose" type="button" title="collapse the worked example">collapse</button>' +
@@ -347,7 +397,7 @@ function boardTools() {
 }
 function tableHead() {
   return '<thead><tr><th>#</th><th class="left">Protocol</th><th class="left">Category</th><th>TVL</th><th>7D</th>' +
-    '<th>Days</th><th>Launch odds (×)</th><th>Implied</th><th class="left">Value · p10–p90</th><th>Tier</th><th>Net $/hr</th></tr></thead>';
+    '<th>Days</th><th>Launch odds (×)</th><th>Implied</th><th class="left">Value · p10–p90</th><th>Tier</th><th>Net $</th></tr></thead>';
 }
 function liveHead() {
   return '<thead><tr><th>#</th><th class="left">Token</th><th>Status</th><th class="left">Category</th><th class="left">Chain</th>' +
@@ -364,25 +414,26 @@ function boardBody() {
   return { rows: rows.map(liveRow).join(''), n: rows.length, total: LIVE.length };
 }
 function farmQueue() {
-  const priced = pricedPre().sort((a, b) => b.e.perHour - a.e.perHour);
+  const priced = pricedPre().sort((a, b) => b.e.net - a.e.net);
   const counts = { 'Farm now': 0, Marginal: 0, Skip: 0 };
   priced.forEach((x) => { counts[x.e.tier] += 1; });
   const top = priced.slice(0, 8);
-  return '<div class="panel"><h3>Farm queue <span>top 8 by net $/hr · ' + S.drop + '% drop share · $' + S.cap.toLocaleString('en-US') +
+  return '<div class="panel"><h3>Farm queue <span>top 8 by net $ after carry · ' + S.drop + '% drop share · $' + S.cap.toLocaleString('en-US') +
     ' ticket · ' + S.hold + '-day hold · ' + counts['Farm now'] + ' farm / ' + counts.Marginal + ' marginal / ' + counts.Skip + ' skip of ' + ROWS.length + '</span></h3>' +
     '<div class="qgrid">' + top.map(({ r, e }, i) => '<div class="qrow" data-slug="' + esc(r.slug) + '"><span class="i">' + (i + 1) + '</span>' +
-      '<span class="n">' + esc(r.name) + '</span><span class="v">$' + e.perHour.toFixed(2) + '</span>' + tierTag(e.tier) + '</div>').join('') + '</div></div>';
+      '<span class="n">' + esc(r.name) + '</span><span class="v">$' + e.net.toFixed(2) + '</span>' + tierTag(e.tier) + '</div>').join('') + '</div></div>';
 }
+/* the five rows whose net sits nearest zero: the cut between MARGINAL and SKIP, where the carry decides */
 function closestMarginals() {
   const priced = pricedPre();
-  const above = priced.filter((x) => x.e.perHour >= F.hurdle_per_hour).sort((a, b) => a.e.perHour - b.e.perHour).slice(0, 2);
-  const below = priced.filter((x) => x.e.perHour < F.hurdle_per_hour).sort((a, b) => b.e.perHour - a.e.perHour).slice(0, 3);
+  const above = priced.filter((x) => x.e.net >= 0).sort((a, b) => a.e.net - b.e.net).slice(0, 2);
+  const below = priced.filter((x) => x.e.net < 0).sort((a, b) => b.e.net - a.e.net).slice(0, 3);
   const row = ({ r, e }) => '<div class="mrow" data-slug="' + esc(r.slug) + '" tabindex="0"><span class="n">' + esc(r.name) + '</span>' +
-    '<span class="v">$' + e.perHour.toFixed(2) + '</span><span class="g">' + (e.perHour - F.hurdle_per_hour >= 0 ? '+' : '−') +
-    Math.abs(e.perHour - F.hurdle_per_hour).toFixed(2) + '</span>' + tierTag(e.tier) + '</div>';
-  return '<div class="panel"><h3>Closest marginals <span>board-wide, re-priced live · the gap decides the verdict</span></h3>' +
+    '<span class="v">$' + e.net.toFixed(2) + '</span><span class="g">' + (e.net >= 0 ? '+' : '−') +
+    Math.abs(e.net).toFixed(2) + '</span>' + tierTag(e.tier) + '</div>';
+  return '<div class="panel"><h3>Closest marginals <span>board-wide, re-priced live · net against the carry decides</span></h3>' +
     above.map(row).join('') +
-    '<div class="mcut">cut $' + F.hurdle_per_hour.toFixed(2) + '/hr — above FARM, below MARGINAL or SKIP</div>' +
+    '<div class="mcut">cut $0.00 net — above MARGINAL, below SKIP</div>' +
     below.map(row).join('') +
     '<div class="tnote">The ' + (above.length + below.length) + ' rows nearest the cut: this is where a verdict is decided, not at the top of the queue.</div></div>';
 }
@@ -457,12 +508,12 @@ function filterLine(body) {
   parts.push(S.tier === 'all' ? 'all three verdicts' : '<b>' + esc(S.tier) + '</b> only');
   if (S.cat !== 'all') parts.push('category <b>' + esc(S.cat) + '</b>');
   if (S.q) parts.push('search “' + esc(S.q) + '”');
-  if (S.minNet > -999) parts.push('net ≥ <b>$' + S.minNet + '/hr</b>');
+  if (S.minNet > -999) parts.push('net ≥ <b>$' + S.minNet + '</b>');
   parts.push('sorted by <b>' + esc(sortLabel) + '</b>');
   return '<div class="vline fline"><span class="vl-t">Filtered set</span>' +
     '<span><b>' + body.n + '</b> rows match of <b>' + body.total + '</b> ranked' + (body.n === body.total ? '' : ' · <b>' + (body.total - body.n) + '</b> excluded') + '</span>' +
     parts.map((p) => '<span class="sep">·</span><span>' + p + '</span>').join('') +
-    '<span class="vl-tail">re-priced live · ' + S.drop + '% drop · $' + (S.cap / 1000).toLocaleString('en-US') + 'k ticket · ' + S.hold + '-day hold · cut $' + F.hurdle_per_hour.toFixed(2) + '/hr</span></div>';
+    '<span class="vl-tail">re-priced live · ' + S.drop + '% drop · $' + (S.cap / 1000).toLocaleString('en-US') + 'k ticket · ' + S.hold + '-day hold · cut $0 net · carry ' + F.carry_pct + '%</span></div>';
 }
 function renderBoard() {
   const body = boardBody();
@@ -471,7 +522,7 @@ function renderBoard() {
   const filtered = pre && isFiltered();
   const table = '<table class="board">' + (pre ? tableHead() : liveHead()) +
     '<tbody id="tb">' + (body.rows || '<tr><td colspan="11" class="empty">No row matches this filter.</td></tr>') + '</tbody></table>';
-  return cardsRow() +
+  return sbar(body) + cardsRow() +
     /* the range-honesty strip sits under the cards, in the masthead, so the first screen prints both
        bands at all four samples — not an 80-only card with the 50% band nowhere in the frame */
     '<div class="mt10">' + rangeStrip() + '</div>' +
@@ -492,7 +543,7 @@ function renderBoard() {
 
 /* ---------------- detail face ---------------- */
 function detailHead(r, e) {
-  const be = beAt(r, e, F.hurdle_per_hour);
+  const be = beFor(e, 0);
   return '<div class="detail-head"><a class="back" href="#view=board">← board</a>' +
     '<div class="rank-badge">#' + r.rank + '</div>' +
     '<div><h2>' + esc(r.name) + '</h2><p>' + esc(r.category || 'uncategorised') + ' · ' + esc(r.chains.join(', ')) +
@@ -503,8 +554,8 @@ function detailHead(r, e) {
     '<div class="facts"><div><b>' + usd(r.value_usd) + '</b><span>value</span></div>' +
     '<div><b>' + usd(r.implied_value_usd) + '</b><span>implied</span></div>' +
     '<div class="odds"><b>' + r.odds.toFixed(4) + '</b><span>launch odds (×)</span></div>' +
-    '<div><b>$' + e.perHour.toFixed(2) + '</b><span>net $/hr</span></div>' +
-    '<div><b>' + pct(be, 2) + '</b><span>break-even</span></div>' +
+    '<div><b>$' + e.net.toFixed(2) + '</b><span>net after carry</span></div>' +
+    '<div><b>' + pct(be, 2) + '</b><span>break-even share</span></div>' +
     '<div><b>' + tierLabel(e.tier) + '</b><span>verdict</span></div></div></div>';
 }
 /* HOW THE FIGURE IS MADE — the walk is split into its two halves so both stay above the farm economics:
@@ -730,7 +781,7 @@ function scoreStrip() {
     '<em>out-of-fold, nested 5-fold · base Brier ' + O.baseBrier.toFixed(4) + ' · ' + O.names.length + ' columns</em></div>';
 }
 function farmPanel(r, e) {
-  const chain = r.chains[0] || 'its main chain';
+  const chain = r.farm_chain || r.chains[0] || 'its main chain';
   /* each printed step carries its own cost, minutes and tx count; the columns restate them apart */
   const steps = r.farm_steps.map((s, i) => {
     const cut = s.indexOf(' Cost:');
@@ -741,36 +792,52 @@ function farmPanel(r, e) {
       weekly: !!(m && m[2]),
       cost: e.gas[i] || 0,
       tx: e.tx[i] || 0,
+      hurdle: e.carry * ([0, 0, 0, 0, 0, 1, 1, 1][i] || 0),
     };
   });
   const gas = steps.reduce((a, x) => a + x.cost, 0), tx = steps.reduce((a, x) => a + x.tx, 0);
-  return '<div class="panel"><h3>Farm plan <span>' + steps.length + '/' + F.step_count + ' costed · gas on ' + esc(chain) +
-    ' · net $' + e.net.toFixed(2) + ' after carry · $' + e.perHour.toFixed(2) + '/hr · ' + e.hours.toFixed(2) + ' h hands-on</span></h3>' +
-    '<table class="farmsteps"><thead><tr><th></th><th>Step</th><th class="c">Gas</th><th class="c">Hands-on</th><th class="c">Tx</th></tr></thead><tbody>' +
+  const cheap = cheapChain(e.weeks);
+  /* the same eight steps priced on the three chains that matter: this row's, the cheapest listed on
+     this board, and Ethereum — the figure a $62 plan has to earn back before it earns anything */
+  const lane = (k, v, cls) => '<div class="glane' + (cls ? ' ' + cls : '') + '"><span>' + k + '</span><b>$' + v.toFixed(2) + '</b></div>';
+  return '<div class="panel"><h3>Farm plan <span>' + steps.length + '/' + F.step_count + ' costed · priced on ' + esc(chain) +
+    ', the cheapest of its chains · gas $' + e.fees.toFixed(2) + ' · carry $' + e.carry.toFixed(2) + ' · net $' + e.net.toFixed(2) +
+    ' · ' + e.hours.toFixed(2) + ' h hands-on</span></h3>' +
+    '<div class="gasstrip">' + lane('this plan · ' + esc(chain), e.fees, 'own') +
+      lane('cheapest on the board · ' + esc(cheap ? cheap.chain : '—'), cheap ? cheap.cost : 0) +
+      lane('same steps on Ethereum', r.farm_eth_gas_usd) + '</div>' +
+    '<table class="farmsteps"><thead><tr><th></th><th>Step</th><th class="c">Gas</th><th class="c">Hurdle</th>' +
+    '<th class="c">Break-even</th><th class="c">Cumulative</th><th class="c">Hands-on</th></tr></thead><tbody>' +
     steps.map((x, i) => '<tr><td class="n">' + (i + 1) + '</td><td class="s">' + esc(x.text) + '</td>' +
-      '<td class="c' + (x.cost ? '' : ' zero') + '">$' + x.cost.toFixed(2) + '</td>' +
-      '<td class="t">' + (x.mins == null ? '—' : x.mins + ' min' + (x.weekly ? '/wk' : '')) + '</td>' +
-      '<td class="x">' + x.tx + '</td></tr>').join('') +
-    '<tr class="tot"><td class="n"></td><td class="s">Total · ' + steps.length + ' steps</td>' +
-    '<td class="c">$' + gas.toFixed(2) + '</td><td class="t">' + e.hours.toFixed(2) + ' h</td><td class="x">' + tx + '</td></tr>' +
+      '<td class="c' + (x.cost ? '' : ' zero') + '">$' + x.cost.toFixed(2) + '<small class="x">' + x.tx + ' tx</small></td>' +
+      '<td class="c' + (x.hurdle ? '' : ' zero') + '">$' + x.hurdle.toFixed(2) + '</td>' +
+      '<td class="c be">' + pct(e.stepBe[i] || 0, 2) + '</td>' +
+      '<td class="c be">' + pct(e.beCum[i] || 0, 2) + '</td>' +
+      '<td class="t">' + (x.mins == null ? '—' : x.mins + ' min' + (x.weekly ? '/wk' : '')) + '</td></tr>').join('') +
+    '<tr class="tot"><td class="n"></td><td class="s">Total · ' + steps.length + ' steps · ' + tx + ' tx</td>' +
+    '<td class="c">$' + gas.toFixed(2) + '</td><td class="c">$' + e.carry.toFixed(2) + '</td>' +
+    '<td class="c be">' + pct(e.stepBe[e.stepBe.length - 1] || 0, 2) + '</td><td class="c be">' + pct(e.be, 2) + '</td>' +
+    '<td class="t">' + e.hours.toFixed(2) + ' h</td></tr>' +
     '</tbody></table>' +
     '<div class="farmnet">' +
     '<div><span>gross · ' + S.drop + '% drop ÷ max(TVL, $' + floorM + 'M floor)</span><b>$' + e.gross.toFixed(2) + '</b></div>' +
-    '<div class="neg"><span>gas · ' + tx + ' tx over ' + steps.length + ' steps</span><b>−$' + e.fees.toFixed(2) + '</b></div>' +
-    '<div class="neg"><span>T-bill carry · ' + F.carry_pct + '% a year × ' + e.hours.toFixed(2) + ' h</span><b>−$' + e.carry.toFixed(2) + '</b></div>' +
+    '<div class="neg"><span>gas · ' + tx + ' tx over ' + steps.length + ' steps on ' + esc(chain) + '</span><b>−$' + e.fees.toFixed(2) + '</b></div>' +
+    '<div class="neg"><span>T-bill carry · ' + F.carry_pct + '% a year × ' + e.days + ' days on the $' + S.cap.toLocaleString('en-US') + ' deposit</span><b>−$' + e.carry.toFixed(2) + '</b></div>' +
     '<div class="tot"><span>net after carry</span><b>$' + e.net.toFixed(2) + '</b></div>' +
-    '<div class="tot"><span>per hands-on hour · $' + F.hurdle_per_hour + ' hurdle</span><b>$' + e.perHour.toFixed(2) + '</b></div>' +
+    '<div class="tot"><span>per hands-on hour · display only</span><b>$' + e.perHour.toFixed(2) + '</b></div>' +
     '</div>' +
     '<div class="rule"><b>Floor.</b> TVL ' + usd(r.tvl_usd) + (r.tvl_usd >= FLOOR ? ' ≥ ' : ' &lt; ') + '<b>$' + floorM + 'M</b> (' + usd(FLOOR) + ') — ' +
     (r.tvl_usd >= FLOOR ? 'full plan priced' : 'EARLY tier: below the floor the $' + S.cap.toLocaleString('en-US') + ' ticket owns too much of the pool') + '.</div>' +
-    '<div class="rule"><b>Verdict.</b> Farm now needs net of fees ≥ T-bill carry <i>and</i> net/hour ≥ $' + F.hurdle_per_hour + '. This row: $' + e.perHour.toFixed(2) + '/hr, ' +
-    (e.perHour >= F.hurdle_per_hour ? 'clears' : 'short by $' + (F.hurdle_per_hour - e.perHour).toFixed(2) + '/hr') + ' → <b>' + tierLabel(e.tier) + '</b>. ' +
-    'Marginal is $' + F.marginal_per_hour + '–$' + F.hurdle_per_hour + '/hr, default is Skip. Plan cap $' + S.cap.toLocaleString('en-US') + ' (slider; default $' + F.ticket_usd.toLocaleString('en-US') + '); ' +
-    'a $10,000 ticket returns $' + e.net10.toFixed(2) + ' net, $' + e.perHour10.toFixed(2) + '/hr (' + (e.perHour10 >= e.perHour ? 'better' : 'worse') + ' per hour).</div>' +
-    '<div class="note">Gas is charged per step at the plan\'s own transaction count; hands-on is the minutes printed on that step. The total is the model\'s budget of ' +
-    (F.setup_minutes || 60) + ' minutes setup plus ' + F.weekly_minutes + ' minutes a week over the ' + S.hold + '-day hold. Carry is ' + F.carry_pct + '% a year on the $' + S.cap.toLocaleString('en-US') +
-    ' ticket across those hands-on hours, charged once against all ' +
-    e.hours.toFixed(2) + ' h, so the bridge closes: gross − gas − carry = net. Step text is written at the $' + F.ticket_usd.toLocaleString('en-US') + ' default; the numbers re-price at the cap you set.</div></div>';
+    '<div class="rule"><b>Verdict.</b> Farm now needs net ≥ a second carry, <b>$' + (F.farm_carry_mult * e.carry).toFixed(2) + '</b>; Marginal is net ≥ $0.00; below that the farm is worse than bills. ' +
+    'This row: gross $' + e.gross.toFixed(2) + ' − gas $' + e.fees.toFixed(2) + ' − carry $' + e.carry.toFixed(2) + ' = <b>$' + e.net.toFixed(2) + '</b>, ' +
+    (e.tier === 'Farm now' ? 'more than a second carry' : e.net >= 0 ? 'positive but thinner than a second carry' : 'short of the carry by $' + (e.carry - e.net).toFixed(2)) +
+    ' → <b>' + tierLabel(e.tier) + '</b>. Plan cap $' + S.cap.toLocaleString('en-US') + ' (slider; default $' + F.ticket_usd.toLocaleString('en-US') + '); ' +
+    'a $' + ((2 * S.cap) / 1000).toLocaleString('en-US') + 'k ticket returns $' + e.net10.toFixed(2) + ' net (' + (e.net10 >= e.net ? 'better' : 'worse') + ' than one ticket, because gas is fixed).</div>' +
+    '<div class="note">Gas is charged per transaction on the chain the plan runs on, not from a block-space average: step 1 and 2 are one tx each, step 4 is an approval plus a tx (or one bridge fee), the hold is ' +
+    e.tx[5] + ' weekly txs, the KILL revoke is one approval. Hands-on is the minutes printed on that step, and the total is the model\'s budget of ' +
+    (F.setup_minutes || 60) + ' minutes setup plus ' + F.weekly_minutes + ' minutes a week over the ' + e.days + '-day hold. Carry is ' + F.carry_pct + '% a year on the $' + S.cap.toLocaleString('en-US') +
+    ' deposit for those ' + e.days + ' days, which is exactly what the money earns parked in bills instead, so the bridge closes once: gross − gas − carry = net. ' +
+    'The per-step break-even is that step\'s gas plus the carry accrued by the day it happens, over a 1.00 drop share on this ticket; the cumulative column is every gas bill up to that step. Step text is written at the $' + F.ticket_usd.toLocaleString('en-US') + ' default; the numbers re-price at the cap you set.</div></div>';
 }
 function traceRows(r) {
   const t = r.terms, lnT = Math.log(r.tvl_usd + 1), off = offOf(r);
@@ -816,25 +883,28 @@ function tracePanel(r) {
 }
 function sensPanel(r, e) {
   const deps = [2500, 5000, 10000, 20000];
-  const be = beAt(r, e, F.hurdle_per_hour), bePct = r2(be * 100);
-  /* gas-only break-even: what one 1% drop pays on this ticket, before carry or the hurdle */
-  const per1 = r.implied_value_usd * (S.cap / Math.max(1, FLOOR, r.tvl_usd));
+  const be = beFor(e, 0), bePct = r2(be * 100);
+  const per1 = e.exposure;
+  /* gas-only break-even: what one 1% drop pays on this ticket, before the carry */
   const perGas = per1 > 0 ? e.fees / per1 : 1;
   const drops = [5, 10, 20, 30, 40, 60].concat(r6(be * 100)).sort((a, b) => a - b).filter((d, i, a) => a.indexOf(d) === i);
-  const net = (d, dep) => r2(r.implied_value_usd * (d / 100) * (dep / Math.max(1, FLOOR, r.tvl_usd)) - e.fees - e.carry - F.hurdle_per_hour * e.hours);
+  /* carry scales with the deposit the grid prints; gas does not */
+  const carryAt = (dep) => r2(dep * F.carry_pct / 100 * (e.days / 365));
+  const net = (d, dep) => r2(r.implied_value_usd * (d / 100) * (dep / Math.max(1, FLOOR, r.tvl_usd)) - e.fees - carryAt(dep));
   const zero = (d) => Math.abs(d - bePct) < 0.005;
-  return '<div class="panel"><h3>Sensitivity <span>net $ after gas, T-bill carry and the $' + F.hurdle_per_hour + '/hr hurdle</span></h3>' +
+  return '<div class="panel"><h3>Sensitivity <span>net $ after gas and the ' + F.carry_pct + '% T-bill carry on the deposit</span></h3>' +
     '<table class="grid sens"><thead><tr><th class="left">Drop share</th>' + deps.map((d) => '<th>$' + (d / 1000) + 'k</th>').join('') + '</tr></thead><tbody>' +
     drops.map((d) => '<tr' + (zero(d) ? ' class="zero"' : '') + '><td class="left">' + d.toFixed(d === bePct ? 2 : 0) + '%' + (zero(d) ? ' ← zero' : '') + '</td>' + deps.map((dep) => {
       const v = net(d, dep), s = Math.abs(v) < 0.005 ? 0 : v;
       return '<td class="' + (s > 0 ? 'keep' : s < 0 ? 'neg' : 'zero') + '">' + (s < 0 ? '−' : '') + '$' + Math.abs(s).toFixed(2) + '</td>';
     }).join('') + '</tr>').join('') + '</tbody></table>' +
-    '<div class="cost"><span>Break-even at $' + (S.cap / 1000) + 'k <b>' + pct(be, 2) + '</b></span><span>at $' + (2 * S.cap / 1000) + 'k <b>' + pct(be / 2, 2) + '</b></span>' +
-    '<span>Gas <b>$' + e.fees.toFixed(2) + '</b></span><span>Carry <b>$' + e.carry.toFixed(2) + '</b></span><span>A hurdle <b>$' + (F.hurdle_per_hour * e.hours).toFixed(2) + '</b></span>' +
-    '<span>$2.5k needs <b>' + pct(2 * r2(be * 100) / 100, 2) + '</b></span></div>' +
-    /* C3 — step 7's numeric exit, and the gas bill that decides it, on the first screen: the drop share
-       that pays the plan twice over is the shipped step text read back, computed here from the same econ */
-    '<div class="exitx"><b>$' + e.fees.toFixed(2) + ' <em>in gas</em></b><span><b>Exit at day ' + holdFor(r, S.hold) + '</b> or as soon as the realised drop share reaches <b>' +
+    '<div class="cost"><span>Break-even at $' + (S.cap / 1000) + 'k <b>' + pct(be, 2) + '</b></span><span>at $' + ((2 * S.cap) / 1000) + 'k <b>' + pct(beFor({ fees: e.fees, carry: 2 * e.carry, exposure: 2 * e.exposure }, 0), 2) + '</b></span>' +
+    '<span>Gas <b>$' + e.fees.toFixed(2) + '</b></span><span>Carry <b>$' + e.carry.toFixed(2) + '</b></span>' +
+    '<span>Same steps on Ethereum <b>$' + r.farm_eth_gas_usd.toFixed(2) + '</b></span></div>' +
+      /* C3 — step 7's numeric exit, and the gas bill that decides it, on the first screen: the drop share
+     that pays the plan twice over is the shipped step text read back, computed here from the same econ */
+    '<div class="exitx"><b>$' + e.fees.toFixed(2) + ' <em>in gas</em>' +
+    '<u>$' + r.farm_eth_gas_usd.toFixed(2) + ' for the same steps on Ethereum</u></b><span><b>Exit at day ' + e.days + '</b> or as soon as the realised drop share reaches <b>' +
     pct(Math.min(1, 2 * perGas), 2) + '</b> (twice the gas-only break-even) — TVL below <b>' + usd(r.tvl_usd * (1 - Math.min(1, 2 * perGas))) +
     '</b>, whichever comes first.</span></div></div>';
 }
@@ -861,30 +931,31 @@ function signalSensPanel(r, e) {
     'The exit trigger and the KILL rule below do not move with these numbers.</div></div>';
 }
 function triggerPanel(r, e) {
-  const be = beAt(r, e, F.hurdle_per_hour);
-  const mid = beAt(r, e, F.marginal_per_hour);
-  const tvlExit = r.tvl_usd * (1 - be), tvlKill = r.tvl_usd * (1 - F.kill_tvl_drop_pct / 100);
+  const be = beFor(e, 0), beFarm = beFor(e, F.farm_carry_mult);
+  const tvlExit = r.tvl_usd * (1 - Math.min(1, 2 * be)), tvlKill = r.tvl_usd * (1 - F.kill_tvl_drop_pct / 100);
   return '<div class="panel"><h3>Exit <span>numeric, no discretion</span></h3>' +
-    '<div class="rule"><b>Exit trigger.</b> Day ' + holdFor(r, S.hold) + ', or when TVL falls to <b>' + usd(tvlExit) + '</b> — entry ' + usd(r.tvl_usd) +
-    ' × (1 − ' + pct(be, 2) + '), the drop share that just pays $' + F.hurdle_per_hour + '/hr on a $' + (S.cap / 1000).toLocaleString('en-US') + 'k ticket.</div>' +
+    '<div class="rule"><b>Exit trigger.</b> Day ' + e.days + ', or as soon as the realised drop share reaches <b>' + pct(Math.min(1, 2 * be), 2) + '</b> — the plan paid twice over — ' +
+    'or when TVL falls to <b>' + usd(tvlExit) + '</b> (entry ' + usd(r.tvl_usd) + ' × (1 − ' + pct(Math.min(1, 2 * be), 2) + ')), whichever comes first.</div>' +
     '<div class="rule"><b>KILL.</b> Inside 24 hours if TVL <b>' + usd(tvlKill) + '</b> (−' + F.kill_tvl_drop_pct + '% from entry) or the position is down ' +
     F.kill_drawdown_pct + '% (<b>$' + (S.cap * F.kill_drawdown_pct / 100).toLocaleString('en-US') + '</b> of $' +
     S.cap.toLocaleString('en-US') + '), then revoke every approval.</div>' +
-    '<div class="rule">Below <b>' + pct(mid, 2) + '</b> the hours cost more than $' + F.marginal_per_hour + '/hr, so the row is <b>SKIP</b>. ' +
-    'At the ' + S.drop + '% drop share on the board it returns <b>$' + e.perHour.toFixed(2) + '/hr</b>, so it is <b>' + tierLabel(e.tier) + '</b>.</div></div>';
+    '<div class="rule">Break-even is a <b>' + pct(be, 2) + '</b> drop share (gas $' + e.fees.toFixed(2) + ' + carry $' + e.carry.toFixed(2) + ' over $' + e.exposure.toFixed(2) + ' per 1.00 share); ' +
+    'Farm now needs <b>' + pct(beFarm, 2) + '</b>, because it has to beat bills by more than bills pay. ' +
+    'At the ' + S.drop + '% drop share on the board this row nets <b>$' + e.net.toFixed(2) + '</b>, so it is <b>' + tierLabel(e.tier) + '</b>.</div></div>';
 }
 function breakEvenPanel(r, e) {
-  const per = r.implied_value_usd * (S.cap / Math.max(1, FLOOR, r.tvl_usd));
+  const per = e.exposure;
   const be = (extra) => (per > 0 ? (e.fees + extra) / per : 1);
-  const gas = be(0), all = be(e.carry), now = be(e.carry + F.hurdle_per_hour * e.hours);
+  const gas = be(0), all = be(e.carry), now = be(F.farm_carry_mult * e.carry);
   const row = (k, v, tag) => '<tr><td class="left">' + k + '</td><td>' + pct(v, 2) + '</td><td>' + (v > 1 ? '<b>impossible</b> — a drop share above 100% cannot pay this' : (tag || '')) + '</td></tr>';
   return '<div class="panel"><h3>Break-even <span>the drop share that pays</span></h3>' +
-    '<div class="be-hero"><b>' + pct(now, 2) + '</b><span>drop share for $' + F.hurdle_per_hour + '/hr</span></div>' +
-    '<div class="note-box">1% of TVL dropped is worth <b>$' + per.toFixed(2) + '</b> gross on a $' + S.cap.toLocaleString('en-US') +
-    ' ticket. Gas <b>$' + e.fees.toFixed(2) + '</b>, T-bill carry <b>$' + e.carry.toFixed(2) + '</b> (' + F.carry_pct + '% a year × ' + e.hours.toFixed(2) + ' h / 8760).</div>' +
+    '<div class="be-hero"><b>' + pct(all, 2) + '</b><span>drop share to beat T-bills</span></div>' +
+    '<div class="note-box">A 1.00 drop share is worth <b>$' + per.toFixed(2) + '</b> gross on a $' + S.cap.toLocaleString('en-US') +
+    ' ticket, so 1% of it is $' + (per / 100).toFixed(2) + '. Gas <b>$' + e.fees.toFixed(2) + '</b> on ' + esc(r.farm_chain || 'its chain') +
+    ', T-bill carry <b>$' + e.carry.toFixed(2) + '</b> (' + F.carry_pct + '% a year × ' + e.days + ' / 365 on the deposit).</div>' +
     '<table class="grid mt"><thead><tr><th class="left">Cost recovered</th><th>Drop share</th><th>Verdict</th></tr></thead><tbody>' +
-    row('gas only', gas) + row('gas + carry', all) +
-    row('gas + carry + $' + F.hurdle_per_hour + '/hr', now, tierTag('Farm now')) +
+    row('gas only', gas) + row('gas + carry', all, tierTag('Marginal')) +
+    row('gas + ' + F.farm_carry_mult + '× carry', now, tierTag('Farm now')) +
     '</tbody></table></div>';
 }
 /* four lines: the arithmetic, the walk check, the out-of-sample scores, the offset gaps */
@@ -1169,6 +1240,7 @@ function paint() {
     (S.view === t[0] || (S.view === 'detail' && t[0] === 'board') ? ' class="on"' : '') + '>' + t[1] + '</a>').join('');
   document.getElementById('stamp').innerHTML = 'snapshot <b>' + D.as_of + '</b> · ' + D.model_version + '<br>' + SUM.total + ' protocols · ' + SUM.ranked + ' ranked · ' + SUM.live + ' live';
   const app = document.getElementById('app');
+  document.getElementById('pinbar').hidden = true;
   app.innerHTML = S.view === 'ledger' ? renderLedger()
     : S.view === 'live' ? renderLive()
     : S.view === 'model' ? renderModel()

@@ -1,0 +1,7 @@
+# working material: not part of the entry
+dev/
+.scratch/
+kit-fresh-*/
+kit-fresh/
+kit-live-*/
+*.tar.gz
