@@ -1,0 +1,64 @@
+# Token Radar v23 — Move the audit surface into the screenshots (FB1)
+
+## Base and setup
+- Base: main `a3fcae3` (v22, "Token Radar v22: $50M drop floor in the farm denominator, three-form miss table, peer/size-curve audit panels"). Do NOT checkout any other commit. v21 is `c9bcc9e`, v20 is `a2a9420` — do not go back to them.
+- Repo: `Abkhas/token-radar-entry-v5`, main-only. Model: Jerouter deepseek-unrestricted (FB1's model, same as v21/v22).
+- **Focused placement fix, NOT a rebuild — target 1–1.5 h.** The v22 gate proved the audit panels exist and are honest; the judge simply cannot see them. This build moves them into the judge's field of view. It does not re-tune the model, re-price the board, or add new panels.
+- Goal: beat teman-rehanja on leg 2 (bar ≥0.45, decisive ≥0.65). v22 scored leg 1 **0.85 vs live v3 (PASS)** and leg 2 **0.30 vs teman (FAIL)**. Do NOT submit from PC — Bounty gates and Khase decides. Quota: 7 remaining. Submit limit Sun 13 Dec 2026 17:00 WIB (grading-queue guidance: by 09:00 WIB; bounty closes Mon 14 Dec 17:00 WIB).
+
+## Why v22 lost (judge's reasons, both real calls — this is the whole brief)
+- **C2 is the decider, and the loss is placement, not existence.** Teman's range-honesty panel, ×2.20 out-of-sample miss, nearest priced peers with per-peer hold-out miss, and size-curve scatter are all visible in its screenshots (cover masthead + detail shot, above the fold). Our equivalents exist — `peersPanel(r)` and `curvePanel(r)` in the detail view, `coveragePanel()` ("Range honesty — measured vs stated") and the three-form "Measured miss" table on the MODEL tab — but they sit **below the fold of our detail shot** and on **a tab no screenshot shows**, and the dossier text cut falls mid-app.js (lines ~634–1010), so the panel code sits past the 65,536 B cut too. The judge reads our entry as not auditing its own bands. Call 1: "its headline RMSE of 1.9369 is opaque to a reader, and it doesn't audit its own bands." Call 2: teman's "verified-honest bands are the strongest single feature on either board." Our masthead Range card shows the 80% band only (cross-fit 76.4%, stated 80, in-sample 82.8, two-fold 80.5) and did not register as an audit; the 50% band (47.6% cross-fit) is nowhere in the shots.
+- **C2 numbers are unchanged and still open:** Brier **0.1730 / AUC 0.8179** vs teman **0.163 / 0.842**. Visibility is the cheaper lever and it is the only lever this build pulls. A refit is explicitly OUT of scope for v23 (see §"Do NOT").
+- C1 tie in both calls (758 ledger both sides; UNKNOWN badge draws no complaint and no credit). C3 near tie, slight teman in both calls (sensitivity grid + numeric exit trigger — the v21 call-2 tip, still unaddressed). C4 slight teman in both calls (token-odds bars + no-token age per row, "hurdle failed" diagnostic on closest marginals). C5 slight v22 in both calls (cream editorial more distinctive). C4/C5 alone cannot overturn a C2 loss.
+
+## The fix — move all four audit items into the first screen (do all of it)
+
+All figures already exist in the v22 code and snapshot. **Recompute nothing, re-tune nothing, re-price nothing.** Every number below is verified in the v22 gate record; move the panels, do not change their values. If moving a panel changes a number, the build is wrong — stop and report it.
+
+1. **Shot 1 (board / cover masthead): both bands + three-form miss, readable without opening anything.** The masthead must carry the FULL range-honesty audit, not the 80% band alone:
+   - 50% band: stated 50, in-sample 51.7, two-fold 48.3, cross-fit **47.6**.
+   - 80% band: stated 80, in-sample 82.8, two-fold 80.5, cross-fit **76.4**.
+   - Three-form median miss, the way teman prints walk-forward / flat / LOO side by side: walk-forward median (v21 position ×2.93 out-of-sample — recompute on the v22 fit and print the v22 figure), flat baseline, and leave-one-out. Print all three; do NOT cherry-pick the best of the three.
+   - Target density: teman's cover masthead shows ×2.20 miss, 58%/78% range honesty, Brier 0.163 / AUC 0.842. Ours must match that density: a reader of shot 1 alone must see that the bands are measured, not just stated.
+2. **Shot 2 (detail view, first screen, above the fold at 1440×900): peers table + scatter + range table.** Reorder the detail view so the FIRST screen contains all three, in this order:
+   - **Nearest priced peers table, with leave-one-out miss.** Same-category first. Columns: TOKEN | CATEGORY | TVL | MARKET CAP | CAP/TVL | HELD-OUT MODEL (LOO prediction — the model never saw that comp's cap when pricing it) | MISS. **Print the ugly misses** (teman prints Obol ×59.80 over, Falcon ×7.23 under — honesty about miss size is credited, not punished). Footnote the rule: "Nearest priced peers, same category first. 'Held-out model' is the leave-one-out prediction for that comp."
+   - **Size-curve scatter.** TVL vs market cap, band = P25–P75, dots = the priced comps, the open protocol plotted and labelled with its launch value and implied value ("If it launches $X / implied $Y").
+   - **Range-honesty table** (same numbers as item 1, both bands, measured vs stated).
+   - These are the existing `peersPanel(r)` and `curvePanel(r)` plus `coveragePanel()` — move them up in DOM order above the sensitivity row / above the fold. Do NOT rebuild them as new panels; do NOT duplicate them. The MODEL tab may keep its copies, but **no audit panel may live ONLY on a tab no screenshot shows**.
+3. **Fix the detail shot's bottom edge.** The v22 eye-check notes the detail shot's bottom sensitivity row is slightly cut at the viewport edge. Reflow so the full first screen — peers + scatter + range table + sensitivity row — fits inside 1440×900 with nothing clipped.
+4. **C3 — per-transaction gas + numeric exit trigger in the 8-step plan.** The 8-step costed plan ($62.00, 1.83 h, 11 tx, break-even 8.50%) won C3 in leg 1 — keep it exactly, and add the two missing numbers both leg-2 calls asked for: the full per-chain gas schedule (print every chain; teman omits Binance/Hyperliquid $0.30 — print ours) and a numeric exit trigger (e.g. "exit if implied value falls below $X / coverage below Y%"). Fees must reconcile: fees = Σ plan TX × cheapest-chain gas, with the TX count matching the plan's own TX total (teman's own artifact disagrees here: 15-tx fees vs a 17-TX plan — do NOT copy that inconsistency).
+
+## Secondary fix (cheap — do it only if it costs nothing from the C2 work)
+5. **C4 — token-odds bars + no-token age per row, "hurdle failed" diagnostic on closest marginals.** Teman's controls read "a hair richer" in both leg-2 calls. Add an odds bar and the days-no-token figure to each board row, and mark the closest marginal rows that fail the farm hurdle with a short "hurdle failed" diagnostic. Small, visible, cheap — do not redesign the board to do it.
+
+## Preserve everything v21/v22 won (do NOT regress)
+- Model form stays `ln(market cap) = 9.6570 + 0.3649 · ln(TVL + 1) + offset[category]`. Headline stays **Brier 0.1730 / AUC 0.8179** — do NOT regress below it. Same folds, no silent refit. If any number moves while moving a panel, the board, the data and the dossier all move together and you show the new hashes — but the expected outcome is that NO number moves.
+- C2 letter stays closed: growth + age honestly rejected in VALUE, live in odds — the signals panel (TVL +7.7781, growth +0.0945, age +1.1462), the odds admission table, and the "tested, not used" framing stay exactly as v22 has them.
+- Shot 2 stays Defi Saver #2 with boxed "days-no-token: UNKNOWN" + italic note. Honest header stays "76.4% CROSS-FIT (stated 80 · in-sample 82.8 · two-fold 80.5)" — recompute for the v23 fit and print the new measured numbers; if the cross-fit figure moves, say so.
+- Shot 3 stays a real filtered + re-sorted view (Farm now only, Yield, sorted by net $/hr, closest-marginals panel). Keep the evidence numbers on every HOW THE FIGURE IS MADE step and the tested-not-used footer inside the trace panel.
+- Cream serif editorial face (C5's only edge). Do not redesign the palette. $50M floor in the drop denominator, printed on the face ("drops assume TVL at least $50M at launch"). 138 EARLY tier stays. Sensitivity grid beside the 8-step plan and the kill rule stay.
+
+## Do NOT
+- Do NOT refit, re-tune, or re-price anything. No new model terms, no new admission-table rows, no population change (no dated-only refit, no off-list term — those are v22 Lever A items and they stay untested in this build). The numbers gap (0.1730/0.8179 vs 0.163/0.842) is acknowledged and NOT the job of v23.
+- Do NOT add new dashboard source text beyond the cap. The fix is DOM order + layout + screenshot framing, not new code volume. The panel code already exists past the text cut — that is acceptable once the panels are visible in the screenshots, because the judge reads screenshots first. If any new text is unavoidable, trim an equal amount elsewhere.
+- Do NOT copy code from v12-deep, v18, or any other branch/file. All edits are made by you, in this session, in the files. Reading teman's artifact for reference is allowed; copying its code is not (its source is withheld anyway).
+
+## Hard constraints
+6. **Dossier text cap: 65,494 of 65,536 bytes used — only 42 bytes spare.** After rebuild, verify dossier text ≤65,536 bytes. If it is over, trim — never ship over cap. The judge reads the dossier: screenshots first, then up to 65,536 bytes of dashboard source (RULES.txt, §The dossier). Every model claim must have a VISUAL representation in shot 1/2 or code in `app.js` inside the text budget — the judge never sees `main.ts`, `lib/`, `data.js` or `board.json`.
+7. **Root screenshots rule (the v20 lesson — do not repeat it):** `main.ts` embeds `screenshots/*.png` from the REPO ROOT, not `dashboard/screenshots/`. Rebuild BOTH copies from the fresh shots, verify both copies are byte-identical, and verify the dossier's embedded images hash-match the shot files byte-for-byte before reporting done.
+8. **Shots: 3 shots, 1440×900, each ≤350 KB** (v22: 1-board 167,694 B; 2-detail 325,438 B; 3-filtered 187,584 B — shot 2 is closest to the cap; compress it toward ~300 KB if free, without losing legibility). Verify legibility by eye at 1440×900 before committing — detail-view type must not get smaller anywhere.
+9. **Re-author in session.** See "Do NOT" above. This is what keeps `thinking_reproduces` ≥30% (v22: 90.3%, 4881/5404 authored, entrypoint main.ts 30 authored lines).
+10. **Determinism.** `main.ts` runs twice in the run-gate and must write byte-identical output both times. Board rows 100–4,000, ranks exactly 1..N, implied values non-increasing with rank, watchlist 40/40, farm_steps 3–12 strings of 20–600 chars per row.
+
+## How to verify (before reporting done)
+- Open the three rebuilt shots at 1440×900 and confirm by eye, WITHOUT scrolling, that shot 1 shows both range-honesty bands + the three-form miss, and shot 2's first screen shows the peers table + scatter + range table with nothing clipped at the bottom edge. If any of the four audit items needs a scroll or a tab click to see, the build is NOT done.
+- Rebuild `out/` twice and confirm byte-identical. Rebuild the dossier twice and confirm byte-identical.
+- Kit check with a FRESH kit (live level 166 at 23:09 WIB 8 Dec — re-check the live level at bundle time; use the fresh download, never a stale tarball): 0 failed required. Use a FULL clone for the kit check, not --depth 1 (a depth-1 clone fails the snapshot fetch — v21 lesson).
+- Run-gate: two clean-room builds as user `nobody` (stripped env), byte-identical.
+
+## Finish checklist
+- Rebuild `out/` (board, data.js, dossier, 3 shots 1440×900, each ≤350 KB).
+- Commit on main. Short report only: commit, Brier/AUC (confirm unchanged 0.1730/0.8179), which panels moved where (shot + position), shot sizes, dossier size + text bytes, kit-check score, run-gate, next step.
+- Bundle with `--prompt-file` (this brief, file `v23-audit-surface-placement-brief-prompt.txt`) and the fresh kit. Send the bundle size + sha256 + bundles-branch commit.
+- **Verify the push lands on GitHub with `git ls-remote` before reporting done** (v22 lesson: FB1 reported "done + bundled" but had NOT pushed — a build is not gate-ready until the push is verified on the remote).
+- Do NOT submit from PC. Any future submit must be signed by the **44gd keypair** (`~/workspace/user/files/makefun-keypair-44gd.json`), NOT BJ7NW.

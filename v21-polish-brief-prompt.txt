@@ -1,0 +1,30 @@
+# Token Radar v21 — C2 signal-use brief (base v20 main a2a9420)
+
+**Bounty:** token-radar-01 ($1,325, top 10 paid, 1st $1,000). **Hard submit limit:** Sun 13 Dec 2026 17:00 WIB. **Close:** Mon 14 Dec 17:00 WIB. **Final:** Tue 15 Dec 05:10 WIB. **Quota:** 7 remaining (3 made / 10 max).
+**Builder:** FB1, Jerouter deepseek-unrestricted. **Base:** main `a2a9420` (v20). Do NOT checkout v19 `49f4fd3`, v18 `c509ef8` or any other branch. Do NOT refit the model from scratch.
+**Do NOT submit.** Bounty gates and decides v21 vs live v3 (leg 1) and teman-rehanja (leg 2, bar ≥0.45, decisive ≥0.65).
+
+## Goal
+v20 still lost leg 2 (C2 judged a tie on numbers but a loss on visible signal use). Fix the ONE thing that decided it: the value/implied model and the UI must visibly USE all three signals — TVL, 7-day growth, no-token age — without regressing the model. Keep C1 and C4 exactly as v20 fixed them.
+
+## Fixed, do not change
+- **C4:** shot 3 keeps its v20 shape exactly — FILTERED SET header, Farm now only, category Yield, sorted by net $/hr, closest-marginals panel.
+- **C1:** shot 2 keeps the Defi Saver detail with the boxed `days-no-token: UNKNOWN` and its italic note, and the masthead reads "76.4% CROSS-FIT (stated 80 · in-sample 82.8 · two-fold 80.5)".
+- Do not regress: headline Brier ≤ 0.1750, AUC ≥ 0.8139, same folds, same watchlist treatment (watchlist term in headline, off-list numbers beside it), no silent refit.
+
+## C2 (the decider)
+1. Value model must actually use all three signals. Refit the growth and age terms (category-relative growth, age percentile/quartile) and put every candidate term through the same two-fold admission bar: admit only if it improves BOTH folds. Print the full admission table — admitted AND rejected — with both-fold deltas (Brier and AUC).
+2. Growth AND age must each end up LIVE somewhere visible. If a term fails both folds in the value model it must stay live in the odds model and must be shown driving numbers on the board (not merely listed in a table).
+3. Add a visible **"SIGNALS THAT DRIVE VALUE"** panel in the detail view: one row per signal (TVL percentile, 7-day growth, no-token age), each with its fitted coefficient and a per-row contribution bar for the open row (Defi Saver), every number taken from the fitted model. TVL and age must show real contributions; growth must show its real contribution or its admitted odds-model role with the rejected-in-value status stated.
+4. If a live term pushes Brier over the ceiling, ship the smallest shrunken version that survives the folds and say so.
+
+## Secondary C3
+5. Add a sensitivity grid beside the 8-step plan: implied value versus growth ±, TVL ±, age ±, with the kill rule intact.
+6. Enlarge the detail-view size-curve thumbnail; axis labels and numbers must be legible at 1440×900. The detail type must not get smaller.
+
+## Budgets and finish
+7. Dossier text cap 65,536 bytes. Offset any dashboard text added by trimming model-card prose or low-value dossier lines; verify after rebuild.
+8. Root screenshots rule: `main.ts` embeds repo-root `screenshots/*.png`; rebuild BOTH root and `dashboard/screenshots/` from fresh shots, verify byte-identical, verify dossier embedded images hash-match the shot files.
+9. Re-author in the session; no copying code from other branches. Report `board.json` versus v20 and why it moved.
+10. Finish: rebuild `out/` (board, data.js, dossier, three 1440×900 shots each ≤350 KB), dossier rebuilt twice byte-identical, kit check with a FRESH kit 0 failed, run-gate two clean-room builds byte-identical, commit on `main`, short report (commit, Brier/AUC, admission table, shot sizes, dossier size + text bytes, kit-check score, run-gate, next step).
+11. Bundle with `--prompt-file v21-polish-brief-prompt.txt` and the fresh kit; report bundle size + sha256 + bundles-branch commit. Do NOT submit from the PC.

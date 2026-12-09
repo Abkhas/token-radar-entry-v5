@@ -1,0 +1,40 @@
+# Token Radar v20 — C4 polish brief (base v19 main 49f4fd3)
+
+**Bounty:** token-radar-01 ($1,325, top 10 paid, 1st $1,000). **Hard submit limit:** Sun 13 Dec 2026 17:00 WIB. **Close:** Mon 14 Dec 17:00 WIB. **Final:** Tue 15 Dec 05:10 WIB. **Quota:** 7 remaining (3 made / 10 max).
+**Builder:** FB1, Jerouter deepseek-unrestricted (v19's model — do NOT use ClaudePeak, FB2 is on it for Soccer v7).
+**Base:** main `49f4fd3` (v19). Do NOT checkout anything else. Do NOT refit the model from scratch.
+**Do NOT submit.** Bounty gates v20 vs live v3 (leg 1) and teman-rehanja (leg 2, bar ≥0.45).
+
+## Goal
+Fix the ONE thing the v19 gate lost on — **C4 (the filtered view must DEMONSTRATE, not just offer)** — and make the undated-trace fix judge-visible (C1). Keep everything v19 won: the C2 tie (Brier 0.1750 / AUC 0.8139), the C3 8-step plans, the launch-odds label fix, the admission/peer/size-curve depth.
+
+## What the v19 gate said (leg 2 vs teman-rehanja 0.30–0.70 FAIL, 7th straight 0.30)
+- **C2 is now a TIE** — the deep-dive's core goal is achieved. Brier 0.1750 / AUC 0.8139 is close enough that neither call decides on the numbers. The decider moved to C4.
+- **C4 loss (both calls):** shot 3 shows the same top-5 rows at board-rank sort; only the header (FARM 80→147) and the open BitFi row ($29.37→$108.90) re-price. Teman's Farm-now-15 shows 15 DIFFERENT rows sorted by net/hr plus closest marginals. Judge: "the controls exist, but the evidence that they do anything is thin."
+- **C1 split:** one call read the 80→147 shift as a screenshot-vs-code contradiction.
+- **Undated trace still judge-invisible:** no undated row in any shot; dossier text contains 0× "UNKNOWN".
+
+## Fix 1 (highest leverage) — shot 3 must be a REAL filtered + re-sorted view
+- When the Farm-now filter / plan-cap slider / sort changes, the TABLE ROWS re-render: a genuinely different result set (e.g. FARM-only, sorted by net/hr), rows that are NOT shot 1's top 5, header count matching the rows shown.
+- Add a closest-marginals table (rows just below the cut) like teman's Farm-now-15.
+- Keep the live re-pricing (header + open row) — but the rows themselves must change with the filter/sort. The controls alone do not count.
+- Acceptance: compare shot 1 vs shot 3 row-by-row — at least 3 of the 5 visible rows differ, the sort order differs, and the header count equals the rows shown.
+
+## Fix 2 — undated row judge-visible (C1)
+- At least one shot shows an undated protocol's DETAIL trace with "days-no-token: UNKNOWN" legible (e.g. Defi Saver detail view in shot 2, or an undated row inside shot 3's filtered set with its trace steps).
+- AND/OR get "UNKNOWN" into the dossier text (≤65,536 B cut): the trace code sits past the cut — move the undated-handling summary earlier in the dashboard source (e.g. a model-card line stating the undated rule + count) so the text contains "UNKNOWN" at least once.
+- Acceptance: a screenshot shows UNKNOWN legibly, or dossier text contains "UNKNOWN" ≥1. Preferably both.
+- Keep the dated USDD detail evidence reachable (board + model card keep its numbers).
+
+## Fix 3 — C2 candor hair (keep the tie)
+- Report MEASURED band coverage honestly (compute it from the walk-forward results, like teman's 58%/78%) instead of a clean "walk-forward 80%" claim. If the measured number differs from 80%, print the measured number.
+- Do NOT regress the model: headline Brier ≤0.1750 and AUC ≥0.8139 (reproducible, same folds as v19). No refit from scratch; only the coverage reporting changes. If a refit is unavoidable, it must meet Brier ≤0.17 / AUC ≥0.83 or the build keeps the v19 numbers.
+
+## Keep (do not break)
+- v19 model numbers, admission tables, peer table (with ugly misses), size-curve P25–P75 band, 8-step farm plan, rank ranges, plan-cap slider, "unreported" board age, launch-odds labels.
+- Data byte-identical to v19 unless the coverage reporting changes a computed field (then report the new data.js / board.json hashes).
+
+## Finish
+- Rebuild out, 3 shots 1440×900 ≤350 KB, dossier rebuilt twice (identical), kit check 0 failed with a FRESH kit (download fresh at bundle time; live level was 157 at 14:06 WIB — re-check first), run-gate, commit on main, short report (verdict + commit + bundle size + kit-check score + run-gate + next step).
+- Bundle with --prompt-file (kit enforces it for --prompt-origin other — use this brief file as the prompt file).
+- Do NOT submit from PC.

@@ -1,0 +1,106 @@
+TOKEN RADAR DEEP-DIVE BUILD BRIEF — merge v17 display + v12-deep model
+Freebuff: FB1 (Jerouter deepseek-unrestricted). You built v17 and v18 on this model/gateway; this build keeps that display face. Do NOT use FB2: FB2 built the v12-deep refit, but this merge must re-author the model on the v17 face in THIS session (copying FB2's files would fail the transcript gate — see section 7).
+
+Repo: Abkhas/token-radar-entry-v5. Base: main c509ef8 (v18 — current main; v17 ce0f882 + v18 fixes). Reference (READ ONLY, never copy): branch v12-deep 0748c38. The v18 fixes are already in this base (see section 1). Anchor wallet 44gd (a submit from this lineage must be signed by the 44gd keypair, never BJ7NW — but YOU do not submit; no submit from this PC, no bundle yet).
+
+Kit: 155 (fresh at brief time; RE-CHECK the live kit level before you start and use the fresh kit for any check/bundle).
+Deadlines: hard submit limit Sun 13 Dec 2026 17:00 WIB; entries close Mon 14 Dec 2026 17:00 WIB; final ~Tue 15 Dec 05:10 WIB.
+
+================================================================
+0. GOAL
+================================================================
+Merge the v17 display with the v12-deep model refit, then push the calibration past teman-rehanja (rank 1, 96.8313%, Brier 0.163 / AUC 0.842).
+Targets — ALL must be PRINTED on the dashboard, in the model card, and in the admission tables:
+- Odds Brier <= 0.17, AUC >= 0.83 (both folds + walk-forward reported).
+- Beat teman-rehanja in the Bounty duel gate leg 2 (bar 0.45, win > 0.50; leg 1 vs live v3 must stay >= 0.65).
+- STRATEGIC TARGET (more important than "beat teman"): lift the dev rate into the top-40-low zone — point estimate >= 96.4% with a tight interval. Our live v3 sits at rank 124 (95.6401%, interval low 94.2927) and very likely falls BELOW the final screen line (only the top ~40 interval-lows reach the final; an entry that only beats v3 but does not clear the screen never plays the final and never gets paid). A build that beats teman in a duel but lands at 96.0% is still a failure.
+
+================================================================
+1. WHERE WE STAND (verified facts — do not re-litigate, build on them)
+================================================================
+- v18 gate (8 Dec, HOLD leg 2 0.30, same as v13-v17 and v12-deep): Fix 1 (rename to "launch odds (x)") WORKED — the judge now reads the label correctly and the old "p(token already live)" complaint is gone from the duel. C4 (Farm now) is now a TIE — the demonstrated net-$/hr sort closed the purpose gap but did not win C4. The decider is now PURELY C2: our Brier 0.1970 / AUC 0.7628 vs teman 0.163 / 0.842, plus teman's honesty about its own error (band coverage 58%/78% admitted miscalibrated vs our "perfect 80.0%").
+- The v12-deep refit alone (Brier 0.1970 -> 0.1890, AUC 0.7628 -> 0.7829) did NOT move leg 2 — the judge called it "not enough to decide". So this merge must actually land <= 0.17, not merely improve.
+- Judge criteria (RULES.txt, printed verbatim in the kit — "sealed" means sha256-locked, NOT hidden): C1 working radar, C2 value model, C3 farm plans, C4 dashboard as a page, C5 looks made. The judge goes through the criteria IN ORDER; the first one where the entries differ decides, unless a later one differs by much more. C1 ties, so C2 decides. C4/C5 improvements cannot overturn a C2 loss unless they differ by much more.
+- v18 fixes (already in base c509ef8 — keep them, do NOT re-apply): (a) "launch odds (x)" label everywhere (board column, detail badge, odds-terms panel, equation strip, terms panel); (b) Farm-now shot 3 (FARM filter + net $/hr sort DEMONSTRATED on 82 rows, CLOSEST MARGINALS panel, FARM QUEUE top 8); (c) UNKNOWN trace for undated rows (see section 5 — it must become judge-visible this time); (d) peer table in shot 2 (5 comparables — keep it, but add the peer-evidence panel of section 4).
+- DO NOT redesign the board face, the 8-step plans, the sensitivity grid, break-evens, exit triggers, the 758 ledger + audit strip, or the what-if table. This brief is ADDITIVE on the v17 face.
+
+================================================================
+2. VERIFIED DOSSIER-TEXT FACTS (read from v18 out/dossier.json, main c509ef8 — facts, not assumptions)
+================================================================
+- The judge reads dossier.json: the 3 screenshots FIRST, then a text of the dashboard source, capped at 65,536 UTF-8 bytes. The v18 text is 65,475 bytes — 61 bytes under the cap.
+- Files in the text, in path order: 00-model-card.md (6,131 B, FULL) -> app.css (30,890 B, FULL) -> app.js (76,063 B, ONLY lines 1-418 of 989 shown) -> index.html (871 B, NOT IN THE TEXT AT ALL). The cut note reads verbatim: "[Cut at 65536 bytes: 1 file and 48882 bytes left out.]"
+- What the judge's TEXT view contains: the full model card; the full CSS; app.js lines 1-418 (board rendering, valueTerms, oddsTerms — the "Launch odds terms / launch odds (x) = sigmoid(theta x)" panel IS visible, 8 occurrences of "launch odds" in the text — farmQueue, closestMarginals, ledgerStrip, reconLine, start of renderBoard).
+- What the judge's TEXT view NEVER sees: index.html; app.js lines 419-989 — the ENTIRE detail-view code (detailHead, figValuePanel, figOddsPanel, peersPanel, curvePanel, traceRows/tracePanel, farmPanel, renderDetail) and BOTH "UNKNOWN" mentions (app.js:489 and :636). The v18 dossier text contains ZERO occurrences of "UNKNOWN".
+- The model card (fully visible) still carries the OLD odds label: "label: protocol already has a traded token · base rate 54.88% · base Brier 0.2476" (and nested CV Brier 0.1970 · AUC 0.763 · 52 columns). The v18 rename touched the rendered UI but NOT this line. Rename it (see section 5).
+- CONSEQUENCE FOR THIS BUILD: the judge reads screenshots first, so every model claim must be visible IN SHOT 1/2 (peer panel, UNKNOWN trace, odds) AND/OR in the model card (the one file fully inside the text budget). Detail-view code past the cut is invisible to the judge in text — never rely on it as proof. Do NOT minify app.js into unreadability (the judge reads code; C1 is "screenshots and the code agree").
+
+================================================================
+3. MODEL REFIT (the C2 work — this is the decider)
+================================================================
+Start from the v12-deep refit as the floor (numbers from its dossier; RE-AUTHOR the code in this session from this spec — do not copy the branch):
+- Value: ln(market cap) = 9.6570 + 0.3649 * ln(TVL+1) + offset[category], kappa=10, min_n=4, n=87 dated priced protocols; two-fold RMSE (ln) 1.9369, walk-forward 1.9077, median out-of-sample miss x2.93.
+- Odds: 758 rows, base rate 54.88%, nested CV Brier 0.1890, AUC 0.783, 82 columns, ridge L2 3; admitted: TVL + age + category + chain membership; growth-sign REJECTED by +0.0005; placebo (FNV-1a) rejected.
+Test EACH of the following under the existing dual-fold admission bar (a term/block must lower BOTH folds by >= 0.001 — the same bar v12-deep used; report every candidate in the admission tables with two folds + walk-forward, the way teman prints two Brier/AUC figures per term):
+1. OFF-LIST indicator in the odds logit — THE BIGGEST LEVER. Teman's last and largest gain: Brier 0.170 -> 0.163, AUC 0.826 -> 0.842. Visible on the board: Sentora 42% vs Steakhouse 70% on the SAME $61.2M launch value (same TVL ~$2.75B, same category x1.09) — the OFF-LIST badge explains the step-down. Our board already badges the same 20 off-list rows, but our odds model has NO off-list term — the badge is decoration on ours, a fitted term on theirs. If admitted, print the step-down on the rows.
+2. Dated-only odds fit. Teman fits odds on 518 DATED peers only (base rate 63%); we fit on all 758, imputing unknown ages to 365 days with an age_unknown flag. Our own research: undated rows are the noisier subpopulation (value residual SD 2.442 vs 1.889 dated). Test an odds fit on dated peers only; print the dated restriction + justification on the face (precedent: our value term is already dated-only; 96% of ranked rows are dated). If admitted, undated rows' odds come from size/category/off-list terms only — print that.
+3. Continuous growth (and growth bins) replacing the sign dummies. Teman KEEPS growth (0.180 -> 0.179 both folds); our sign form was rejected by +0.0005 — inside noise, and the wrong functional form is the likely cause.
+4. Risk-Curators offset — RESOLVE IN SESSION. Teman prints category x1.09 on ranks #1/#2/#4 and lists Api3 (Risk Curators, $11.8M TVL, $35.0M cap) as a priced Risk Curator in its peers table; our dossier states zero priced Risk Curators exist in our training data, so our offset is 0 — the category our own rank-1 rows sit in is the one we cannot price. Recompute the priced-comp set under BOTH filters (dated-only n=87 vs the full priced sample) and count priced Risk Curators in each. If the dated-only restriction is what drops them, fit the category offsets on the full priced sample (or dated + undated with a flag) while keeping the size curve dated-only. Target: a fitted Risk-Curators multiple (teman: x1.09, n=20) instead of 0 — worth ~29% on the Steakhouse launch value alone (ours $43.4M vs teman $61.2M).
+5. Stronger shrinkage: test kappa/lambda = 20 for the category offsets (teman's multiples span x0.783-x1.227; ours span x0.565-x1.623 — ours are far less shrunk; Basis Trading x1.623 is our rank-1 lift).
+6. Platt/isotonic calibration ONLY if it wins on validation. v12-deep: Platt LOST at 0.1891 — do NOT use it if it loses again.
+7. Re-test the chain-membership block WITH the off-list term present — it may not survive once off-list is in (teman has no chain-membership term; our 82 columns are dominated by 40 chain dummies; BitFi Basis rank #1 carries chain_b +0.8732, the largest single term in its logit). Prefer the leaner model that generalises better.
+- CALIBRATION HONESTY (non-negotiable): report MEASURED band coverage exactly as measured — the way teman prints 58%/78% walk-forward against stated 50%/80%. NEVER print "perfect 80.0%". Print stated vs measured for the P25-P75 (50%) and P10-P90 (80%) bands, walk-forward, in the model card and on the board.
+
+================================================================
+4. PEER EVIDENCE (C2 proof — the v17 call-1 decider, still missing)
+================================================================
+Add to the DETAIL VIEW (must be visible in shot 2 — the judge reads screenshots first; the peersPanel code sits past the dossier-text cut, so the screenshot is the only place the judge will see it):
+(a) "NEAREST PRICED PEERS" table, same-category first, columns: protocol | category | TVL | market cap | cap/TVL | held-out model (LOO prediction — the model never saw that comp's cap) | miss. PRINT THE UGLY MISSES (teman prints Obol x59.80 over, Falcon x7.23 under) — honesty about miss size is credited, not punished.
+(b) Size-curve scatter: TVL vs market cap, P25-P75 band shown, the priced comps as dots, the protocol plotted and labelled ("If it launches $X / implied $Y").
+(c) Evidence column on EVERY trace step (the held-out number that justifies that step) + the peer age-band statistic with n for the odds step, computed per row from OUR odds fit (teman's Steakhouse line: "48% of peers aged 365-730 days record a token (n=146)") + a tested-not-used footer inside the trace panel.
+Keep the existing walkthrough (term-by-term build), the 8 costed steps, sensitivity grid, break-evens, exit/kill triggers, and the what-if table. Add teman's small C3 extra if free: sensitivity-by-deposit, and the "it cannot pay at this size" break-even phrasing (when an odds break-even exceeds 100%, state plainly that it is impossible).
+
+================================================================
+5. LABEL + UNDATED HYGIENE (cheap, certain — do these even if the refit stalls)
+================================================================
+- Rename the model-card label in lib/model.ts (~lines 1017/1609: "protocol already has a traded token") to launch-odds wording, so the GENERATED 00-model-card.md (fully visible to the judge in text) carries the new label. Rename EVERYWHERE: board column, detail badge, odds-terms panel, equation strip, terms panel, model card, dossier text. After the build, grep the dashboard + dossier text: ZERO occurrences of "already has a traded token" or "p(token already live)".
+- Undated rows must be JUDGE-VISIBLE: put an undated row's detail (Defi Saver, or another undated protocol) in one of the 3 screenshots with the trace reading "days-no-token: UNKNOWN (no listing date) — odds from size/category/off-list only". Board age column prints "unreported" (not "—"). NEVER print a bin number for a row whose age is unknown (v12-deep's contradiction: board DAYS "—" vs trace "days-no-token bin 2 of 7"). Do NOT rely on the trace code being read in text — it sits past the 65,536 B cut.
+- Verify the verification strip reads unambiguously ("40/40", never a number that can be misread as 46/40 — a v17 wobble).
+
+================================================================
+6. FARM ECONOMICS (C3/C4 — reconcile the arithmetic on the face)
+================================================================
+- Drop = implied value x drop share x plan cap / max(TVL, $50M). The $50M floor in the denominator is load-bearing: for every EARLY row (TVL < $50M) the drop is computed as if TVL were $50M (teman's rule, verified on all 18 checked rows; without the floor a small-TVL row's drop is up to ~4x too big — FstSwap: ~$356 vs $84.72). PRINT the rule on the face: "drops assume TVL at least $50M at launch".
+- Fees = SUM over the plan's TX count of cheapest-chain gas. PRINT the FULL per-chain gas schedule on the face (teman omits Binance/Hyperliquid $0.30 — print ours). Fees MUST reconcile with the plan's own TX count (teman prints 15-tx fees against a 17-TX plan — do NOT copy that defect).
+- Defaults: plan cap $10,000, drop share 7.5%, horizon 12 wk, T-bill 4% (carry $92.31 at $10K/12wk = plan x 4% x weeks/52); hands-on 2.75 h at 12 wk (45 min setup + exit + 10 min/week). Keep our $5,000 ticket ONLY if the board's top rows still show FARM with positive nets at default; otherwise adopt $10,000. State the default on the face either way.
+- Verdict rule — CLEAN and checkable on the face (do NOT copy teman's boundary: their own marginals shortfalls do not reconcile with a single T-bill carry, and their third verdict condition is unstated): Farm now = net of fees >= T-bill carry AND net/hour >= $25. Marginal = covers fees but fails >= 1 hurdle, with the shortfall column printed as "T-bill minus net" beside the T-bill figure so the arithmetic checks in the screenshot.
+- C4 (win it, don't tie it): keep the Farm-now shot 3 (FARM filter + net $/hr sort demonstrated, CLOSEST MARGINALS with per-row shortfalls + the "raise the drop share or the cap" instruction, FARM QUEUE top 8). ADD live sliders: drop-share + horizon sliders (and plan-cap dropdown) that RE-PRICE verdicts live in the detail view — verdicts must visibly change when a slider moves (teman's C4 edge over us). Verify the re-pricing in the SCREENSHOT, not just in code.
+- Bootstrap rank range under every rank ("range 1-1", "range 29-43") — board.json already carries rank_p10-p90 per row; surface them (verify against the v17 board shot; add if absent).
+
+================================================================
+7. PROCESS (hard rules — a duel win means nothing if these fail)
+================================================================
+- RE-AUTHOR in this session. Write main.ts and every model/display file you touch YOURSELF via write/edit tool calls in THIS session. The v12-deep branch (0748c38) is REFERENCE ONLY: read it to learn the refit spec, then write the code fresh — do NOT copy its files, do NOT edit its files in place. v12-deep failed thinking_reproduces at 9.0% (375/4140, main.ts 0 authored lines) because that session only read + edited; a submit from such a bundle is REJECTED at the transcript gate. Target: reproduces >= 30% with main.ts authored (v17/v18 achieved 89.2% the same way). Real file-edit work, not shell/comment-only edits.
+- Own work: do not copy any file from any other entry. Reading our own v12-deep branch for reference is allowed; copying its lines is not.
+- 3 screenshots, 1440x900, each <= 350 KB (compress shot 2 toward ~300 KB if free — it was 325,685 B in v18; a smaller dossier wins exact ties). Detail view above the fold (<= 862 px budget). Rebuild out/dossier.json from the NEW screenshots (stale-dossier lesson: v16/v17/v12-deep all shipped stale dossiers once) and verify the rebuild is byte-reproducible.
+- Kit check with the fresh kit until 0 failed; run-gate exactly as the grader does (user nobody, byte-identical, mode 0644).
+- Commit on main. NO push before eye-check. NO bundle yet. NO submit from this PC — the Bounty chat gates and Khase decides the submit.
+- After the build, report SHORT (Khase's rule): verdict + commit + kit-check score + run-gate + next step. Full detail only if something FAILED.
+
+================================================================
+8. ACCEPTANCE CHECKLIST (all boxes must be ticked before you hand off)
+================================================================
+[ ] Brier <= 0.17 and AUC >= 0.83 printed in the admission tables (both folds + walk-forward) — or an honest report of which target missed and why
+[ ] Off-list term tested under the dual-fold bar; verdict printed; step-down visible on board rows
+[ ] Dated-only odds fit tested; verdict printed with the dated restriction + justification
+[ ] Continuous growth tested; verdict printed
+[ ] Risk-Curators offset resolved (recomputed counts printed) — a fitted multiple, or a documented reason for 0
+[ ] Shrinkage kappa/lambda = 20 tested; verdict printed
+[ ] Peer panel + size-curve scatter in shot 2; evidence column on every trace step; age-band statistic with n on the odds step
+[ ] UNKNOWN trace visible in a screenshot; "unreported" in the board age column; no bin number for any unknown age
+[ ] Live sliders re-price verdicts (visible in a screenshot)
+[ ] Band coverage reported as measured, never "perfect 80.0%"
+[ ] Zero "already has a traded token" / "p(token already live)" in dashboard + dossier text (grep to prove it)
+[ ] Farm rule printed on the face ($50M floor + full gas schedule + reconciled fees + clean verdict rule)
+[ ] Bootstrap rank range under every rank
+[ ] 3 screenshots 1440x900 <= 350 KB; dossier rebuilt + reproducible; kit check 0 failed; reproduces >= 30%, main.ts authored
+[ ] Committed on main; no push before eye-check; no bundle; no submit
