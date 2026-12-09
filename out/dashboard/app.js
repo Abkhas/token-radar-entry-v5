@@ -419,8 +419,12 @@ function farmQueue() {
   const priced = pricedPre().sort((a, b) => b.e.net - a.e.net);
   const counts = { 'Farm now': 0, Marginal: 0, Skip: 0 };
   priced.forEach((x) => { counts[x.e.tier] += 1; });
+  /* the filtered table can hold fewer rows than there are farm verdicts: say how many clear the net cut,
+     so a 15-row table next to a 24-farm queue never reads as a lost nine */
+  const clear = S.minNet > -999 ? priced.filter((x) => x.e.tier === 'Farm now' && x.e.net >= S.minNet).length : null;
+  const scope = clear == null ? '' : counts['Farm now'] + ' farm verdicts, ' + clear + ' clear at net ≥ $' + S.minNet.toFixed(2) + ' · ';
   const top = priced.slice(0, 8);
-  return '<div class="panel"><h3>Farm queue <span>top 8 by net $ after carry · ' + S.drop + '% drop share · $' + S.cap.toLocaleString('en-US') +
+  return '<div class="panel"><h3>Farm queue <span>' + scope + 'top 8 by net $ after carry · ' + S.drop + '% drop share · $' + S.cap.toLocaleString('en-US') +
     ' ticket · ' + S.hold + '-day hold · ' + counts['Farm now'] + ' farm / ' + counts.Marginal + ' marginal / ' + counts.Skip + ' skip of ' + ROWS.length + '</span></h3>' +
     '<div class="qgrid">' + top.map(({ r, e }, i) => '<div class="qrow" data-slug="' + esc(r.slug) + '"><span class="i">' + (i + 1) + '</span>' +
       '<span class="n">' + esc(r.name) + '</span><span class="v">$' + e.net.toFixed(2) + '</span>' + tierTag(e.tier) + '</div>').join('') + '</div></div>';
@@ -504,6 +508,29 @@ function reconLine() {
 }
 /* the filtered view states its own scope: how many rows the table actually holds, what was excluded,
    and the live pricing they were re-sorted under — so the count can be checked against the rows */
+/* the admission table behind the launch-odds model, printed on the board with the same evidence the
+   value terms carry: the 5-fold Brier each block reached and the 0.001 bar that kept or refused it.
+   Real numbers only, in fitted order, with the placebo shown among the rows it lost to. */
+function admissionPanel() {
+  const kept = O.admission.filter((a) => a.verdict === 'admitted').length;
+  const rejected = O.admission.filter((a) => a.verdict === 'rejected').length;
+  const refs = O.admission.filter((a) => a.verdict === 'reference').length;
+  const row = (a) => '<tr class="a-' + a.verdict + '"><td class="an">' + esc(a.term) + '</td><td class="ak">' + a.k +
+    '</td><td class="ab">' + a.brier.toFixed(4) + '</td><td class="ad">' +
+    (a.verdict === 'reference' ? '—' : sgn(a.deltaBrier)) + '</td><td class="av">' + verdictTag(a.verdict) + '</td></tr>';
+  const table = (rows) => '<table class="adm"><thead><tr><th class="an">Block</th><th class="ak">k</th>' +
+    '<th class="ab">5-fold Brier</th><th class="ad">Δ Brier</th><th class="av">Verdict</th></tr></thead><tbody>' +
+    rows.map(row).join('') + '</tbody></table>';
+  const c = V.coverage;
+  const pair = (x) => x.band50.toFixed(1) + ' / ' + x.band80.toFixed(1);
+  return '<div class="panel adm"><h3>Launch-odds admission <span>' + O.admission.length + ' blocks tested in order · ' +
+    kept + ' admitted · ' + rejected + ' rejected · ' + refs + ' reference · a block must lower both errors by ' + O.placebo.bar + '</span></h3>' +
+    '<div class="admgrid">' + table(O.admission.slice(0, 6)) + table(O.admission.slice(6)) + '</div>' +
+    '<div class="admfoot"><span class="rej"><b>Placebo rejected</b> · Δ Brier ' + sgn(O.placebo.deltaBrier) + ' and Δ RMSE ' +
+    sgn(O.placebo.deltaRmse) + ' against the ' + O.placebo.bar + ' bar</span>' +
+    '<span><b>Bands, stated vs measured</b> · stated 50 / 80 · in-sample ' + pair(c.inSample) + ' · two-fold ' + pair(c.twoFold) +
+    ' · walk-forward ' + pair(c.walkForward) + ' (n ' + c.walkForward.n + ')</span></div></div>';
+}
 function filterLine(body) {
   const sortLabel = (PRE_SORTS.filter((s) => s[0] === S.sort)[0] || [S.sort, S.sort])[1];
   const parts = [];
@@ -534,12 +561,14 @@ function renderBoard() {
     (pre ? reconLine() : '') +
     (filtered ? filterLine(body) : '') +
     (filtered
-      ? '<div class="fdrow"><div class="fdmain">' + table + '</div><aside class="fdside">' + closestMarginals() + farmQueue() + '</aside></div>'
+      ? '<div class="fdrow"><div class="fdmain">' + table + admissionPanel() + '</div><aside class="fdside">' + closestMarginals() + farmQueue() + '</aside></div>'
       : table) +
-    '<div class="note">' + (pre
+    /* filtered view: the count and sort are in the filter line and the admission panel is the last thing
+       above the fold, so the footnote is not printed there — it would start under the footer chrome */
+    (filtered ? '' : '<div class="note">' + (pre
       ? 'Showing ' + body.n + ' of ' + body.total + ' ranked rows · sorted by ' + esc(sortLabel ? sortLabel[1] : S.sort) +
         ' · whisker p10–p90, box p25–p75, dot the point value on a log scale · ' + SUM.passed + '/' + SUM.checked + ' ledger checks · checksum ' + SUM.checksum.slice(0, 12) + '…'
-      : 'Already-traded protocols · ranks recomputed inside this group · ' + SUM.livePriced + ' priced / ' + SUM.liveUnpriced + ' unpriced') + '</div>' +
+      : 'Already-traded protocols · ranks recomputed inside this group · ' + SUM.livePriced + ' priced / ' + SUM.liveUnpriced + ' unpriced') + '</div>') +
     /* the 758 bar sits under the table, not over it: the same figure and the same reasons, one screen
        down, so the rows the brief wants at the top get the height instead */
     (pre ? splitBar() : '') +

@@ -110,17 +110,18 @@ table.terms tr.ref td{color:var(--muted);font-style:italic}
 
 /* ---------- set-aside ledger strip (board) ---------- */
 .lstrip{
-  display:flex;align-items:center;gap:4px 8px;flex-wrap:wrap;overflow:visible;
-  margin:0;padding:5px 10px;border:1px solid var(--rule-2);background:var(--paper-2);
-  font:400 11.5px/1.25 var(--sans);color:var(--ink-2);white-space:nowrap;
+  display:flex;align-items:center;gap:3px 8px;flex-wrap:wrap;overflow:visible;
+  margin:0;padding:4px 10px;border:1px solid var(--rule-2);background:var(--paper-2);
+  font:500 12px/1.2 var(--sans);color:var(--ink-2);white-space:nowrap;
 }
-.lstrip .leq b{font:600 12.5px/1 var(--mono);color:var(--ink);font-variant-numeric:tabular-nums}
+.lstrip .leq{font-weight:500}
+.lstrip .leq b{font:700 14px/1 var(--mono);color:var(--ink);font-variant-numeric:tabular-nums;letter-spacing:.01em}
 .lstrip .sep{color:var(--rule-2)}
 .lstrip .lchip{border:1px solid var(--rule);background:var(--paper);padding:1px 5px;color:var(--ink-2)}
-.lstrip .lchip b{font:600 11.5px/1 var(--mono);color:var(--ink);font-variant-numeric:tabular-nums}
-.lstrip .lsum b{font:600 12px/1 var(--sans);color:var(--ink)}
+.lstrip .lchip b{font:700 12.5px/1 var(--mono);color:var(--ink);font-variant-numeric:tabular-nums}
+.lstrip .lsum b{font:700 12.5px/1 var(--sans);color:var(--ink)}
 .lstrip .lcov{color:var(--ink-2)}
-.lstrip .lcov b{font:600 12px/1 var(--mono);color:var(--ink);font-variant-numeric:tabular-nums}
+.lstrip .lcov b{font:700 12.5px/1 var(--mono);color:var(--ink);font-variant-numeric:tabular-nums}
 .lstrip .lsum code{font:400 11.5px/1 var(--mono);color:var(--muted)}
 
 /* ---------- toolbar ---------- */
@@ -519,7 +520,7 @@ table.peers td.cat{font:400 10px/1.3 var(--sans);color:var(--muted);white-space:
   background:var(--paper-2);font:400 12px/1.35 var(--sans);color:var(--ink-2);white-space:nowrap;
 }
 .vline .vl-t{font:600 10px/1 var(--sans);letter-spacing:.12em;text-transform:uppercase;color:var(--green)}
-.vline b{font:600 11.5px/1 var(--mono);color:var(--ink);font-variant-numeric:tabular-nums}
+.vline b{font:700 12.5px/1 var(--mono);color:var(--ink);font-variant-numeric:tabular-nums;letter-spacing:.01em}
 .vline .sep{color:var(--rule-2)}
 .vline .vl-tail{margin-left:auto;font-size:11px;color:var(--muted)}
 .vline code{font:400 11px/1 var(--mono);color:var(--muted)}
@@ -595,8 +596,48 @@ main:has(.fdrow) .split{margin-bottom:10px}
 main:has(.fdrow) .tools{padding:4px 0 2px}
 main:has(.fdrow) .vline{margin-bottom:3px;padding:2px 14px}
 main:has(.fdrow) .fdrow{margin-top:4px}
-main:has(.fdrow) .fdrow table.board td{padding-top:4px;padding-bottom:4px}
-main:has(.fdrow) .fdrow table.board .vcell{padding-top:2px;padding-bottom:2px}
+main:has(.fdrow) .fdrow table.board td{padding-top:1px;padding-bottom:1px}
+main:has(.fdrow) .fdrow table.board .vcell{padding-top:0;padding-bottom:0}
+/* v27: the admission table sits under the 15 rows, so the filtered table is tightened in its own column
+   only — all 15 rows stay, and the panel is in frame above the 900px fold */
+.fdmain table.board .name{font-size:13px;line-height:1.12}
+.fdmain table.board .name small{font-size:9.5px;line-height:1.05;margin-top:0}
+.fdmain table.board td.cat{font-size:12px}
+.fdmain table.board td.rank{font-size:12px;line-height:1.05}
+.fdmain table.board td.rank small.rr{font-size:8px;line-height:1.05;margin-top:0}
+.fdmain .vcell b{font-size:12.5px;line-height:1.05}
+.fdmain .vcell .rb{height:10px;margin-top:1px}
+.fdmain .rb .track{top:5.5px}
+.fdmain .rb .wh{top:1px;height:9px}
+.fdmain .rb .iqr{top:0;height:11px}
+.fdmain .rb .dot{top:1.5px;width:8px;height:8px;transform:translateX(-4px)}
+
+/* ---------- launch-odds admission panel (v27) ---------- */
+.adm{margin-top:8px;padding:8px 11px 7px}
+.adm h3 span{display:block;margin-top:1px}
+.admgrid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:0 18px}
+.adm table{width:100%;border-collapse:collapse;table-layout:fixed;
+  font:400 11.5px/1.2 var(--sans);font-variant-numeric:tabular-nums}
+.adm th{text-align:right;font:500 9.5px/1 var(--sans);letter-spacing:.07em;text-transform:uppercase;
+  color:var(--muted);padding:3px 5px;border-bottom:1px solid var(--ink);white-space:nowrap}
+.adm td{padding:1.5px 5px;border-bottom:1px dotted var(--rule);text-align:right;white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis}
+.adm th.an,.adm td.an{text-align:left;width:auto}
+.adm th.ak,.adm td.ak{width:32px}
+.adm th.ab,.adm td.ab{width:78px}
+.adm th.ad,.adm td.ad{width:70px}
+.adm th.av,.adm td.av{width:82px}
+.adm tr:last-child td{border-bottom:0}
+.adm td.an{font-weight:500}
+.adm tr.a-rejected td{background:#F7EEE7}
+.adm tr.a-rejected td.an{color:var(--ox)}
+.adm tr.a-reference td.an{color:var(--ink-2)}
+.adm td.av .tier{font-size:9.5px;padding:1px 5px}
+.admfoot{display:flex;gap:4px 18px;flex-wrap:wrap;margin-top:4px;padding-top:4px;border-top:1px solid var(--rule);
+  font:400 11px/1.2 var(--sans);color:var(--ink-2)}
+.admfoot b{font-weight:700;color:var(--ink)}
+.admfoot .rej b{color:var(--ox)}
+.admfoot span{white-space:nowrap}
 /* v25: the board line is a shell row of its own above the scrolling list, so a reader deep in the list
    keeps the board's counts, its measured scores, or the filter's own scope in frame, and no row can
    paint over it */
