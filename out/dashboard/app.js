@@ -160,7 +160,7 @@ const cheapChain = (weeks) => (D.gas || []).reduce((a, g) => {
 /* one live pricing per row, at the sliders' current drop / hold / cap: the board filters, sorts and
    counts on this, never on the static farm_tier / net_per_hour baked in at the defaults */
 const pricedPre = () => ROWS.map((r) => ({ r, e: econ(r, S.drop, S.hold) }));
-const isFiltered = () => S.tier !== 'all' || S.sort !== 'rank' || S.cat !== 'all' || !!S.q || S.minNet > -999;
+const isFiltered = () => S.tier !== 'all' || S.sort !== 'rank' || S.cat !== 'all' || S.chain !== 'all' || !!S.q || S.minNet > -999;
 
 /* ---------------- board face ---------------- */
 function card(k, v, s, cls) {
@@ -187,8 +187,7 @@ function cardsRow() {
     card('Value RMSE', V.twoFoldRmse.toFixed(4), 'two-fold · walk-forward ' + V.wfRmse.toFixed(4)) +
     card('Launch odds Brier', O.cvBrier.toFixed(4), 'base ' + O.baseBrier.toFixed(4) + ' · nested 5-fold') +
     card('Launch odds AUC', O.cvAuc.toFixed(4), 'nested 5-fold · ' + O.names.length + ' columns') +
-    card('Range 80% · cross-fit', cov.band80.toFixed(1) + '%', 'stated 80 · in-sample ' + c.inSample.band80.toFixed(1) + ' · two-fold ' + c.twoFold.band80.toFixed(1) +
-      ' · 50% band ' + cov.band50.toFixed(1) + ' (stated 50 · ' + c.inSample.band50.toFixed(1) + ' · ' + c.twoFold.band50.toFixed(1) + ')') +
+    card('Range 80% · cross-fit', cov.band80.toFixed(1) + '%', 'stated 80 · in-sample ' + c.inSample.band80.toFixed(1) + ' · two-fold ' + c.twoFold.band80.toFixed(1)) +
     card('Held-out miss', '×' + V.miss.median.toFixed(2), 'walk-forward · leave-one-out ×' + medFactor(m.loo).toFixed(2) +
       ' · flat median cap ×' + medFactor(m.flat).toFixed(2)) +
     '</div>' +
@@ -286,6 +285,7 @@ const LIVE_SORTS = [['rank', 'group rank'], ['implied', 'implied value'], ['tvl'
 function matchPre(x) {
   const r = x.r;
   if (S.cat !== 'all' && (r.category || '') !== S.cat) return false;
+  if (S.chain !== 'all' && r.chains.indexOf(S.chain) < 0) return false;
   if (S.tier !== 'all' && x.e.tier !== S.tier) return false;
   if (x.e.net < S.minNet) return false;
   if (!S.q) return true;
@@ -369,6 +369,7 @@ function boardTools() {
   const cats = [...new Set(ROWS.map((r) => r.category || ''))].sort();
   const liveCats = [...new Set(LIVE.map((r) => r.category || ''))].sort();
   const chains = [...new Set(LIVE.flatMap((r) => r.chains))].sort();
+  const preChains = [...new Set(ROWS.flatMap((r) => r.chains))].sort();
   const sorts = S.group === 'pre' ? PRE_SORTS : LIVE_SORTS;
   const opt = (v, t, cur) => '<option value="' + esc(v) + '"' + (cur === v ? ' selected' : '') + '>' + esc(t) + '</option>';
   return '<div class="tools">' +
@@ -376,12 +377,13 @@ function boardTools() {
     '<button data-g="pre" class="' + (S.group === 'pre' ? 'on' : '') + '">Pre-token ' + SUM.ranked + '</button>' +
     '<button data-g="live" class="' + (S.group === 'live' ? 'on' : '') + '">Live ' + SUM.live + '</button>' +
     '</div></div>' +
-    '<div class="fld grow"><span>Search name, slug, category, chain</span><input id="q" type="search" value="' + esc(S.q) + '" placeholder="filter…"></div>' +
-    '<div class="fld"><span>Category</span><select id="cat">' + opt('all', 'all categories', S.cat) +
+    '<div class="fld grow"><span>Search</span><input id="q" type="search" value="' + esc(S.q) + '" placeholder="name, slug, chain…"></div>' +
+    '<div class="fld"><span>Category</span><select id="cat">' + opt('all', 'all', S.cat) +
     (S.group === 'pre' ? cats : liveCats).map((c) => opt(c || '—', c || '—', S.cat)).join('') + '</select></div>' +
+    '<div class="fld"><span>Chain</span><select id="chain">' + opt('all', 'all', S.chain) +
+    (S.group === 'pre' ? preChains : chains).map((c) => opt(c, c, S.chain)).join('') + '</select></div>' +
     (S.group === 'live'
-      ? '<div class="fld"><span>Chain</span><select id="chain">' + opt('all', 'all chains', S.chain) + chains.map((c) => opt(c, c, S.chain)).join('') + '</select></div>' +
-        '<div class="fld"><span>Status</span><div class="seg">' +
+      ? '<div class="fld"><span>Status</span><div class="seg">' +
         ['all', 'priced', 'unpriced'].map((s) => '<button data-st="' + s + '" class="' + (S.status === s ? 'on' : '') + '">' + s + '</button>').join('') +
         '</div></div>'
       : '<div class="fld"><span>Verdict</span><div class="seg">' +
@@ -507,6 +509,7 @@ function filterLine(body) {
   const parts = [];
   parts.push(S.tier === 'all' ? 'all three verdicts' : '<b>' + esc(S.tier) + '</b> only');
   if (S.cat !== 'all') parts.push('category <b>' + esc(S.cat) + '</b>');
+  if (S.chain !== 'all') parts.push('chain <b>' + esc(S.chain) + '</b>');
   if (S.q) parts.push('search “' + esc(S.q) + '”');
   if (S.minNet > -999) parts.push('net ≥ <b>$' + S.minNet + '</b>');
   parts.push('sorted by <b>' + esc(sortLabel) + '</b>');
@@ -526,7 +529,7 @@ function renderBoard() {
     /* the range-honesty strip sits under the cards, in the masthead, so the first screen prints both
        bands at all four samples — not an 80-only card with the 50% band nowhere in the frame */
     '<div class="mt10">' + rangeStrip() + '</div>' +
-    (pre ? '<div class="mt10">' + ledgerStrip() + '</div>' + splitBar() : '') +
+    (pre ? '<div class="mt10">' + ledgerStrip() + '</div>' : '') +
     boardTools() +
     (pre ? reconLine() : '') +
     (filtered ? filterLine(body) : '') +
@@ -537,6 +540,9 @@ function renderBoard() {
       ? 'Showing ' + body.n + ' of ' + body.total + ' ranked rows · sorted by ' + esc(sortLabel ? sortLabel[1] : S.sort) +
         ' · whisker p10–p90, box p25–p75, dot the point value on a log scale · ' + SUM.passed + '/' + SUM.checked + ' ledger checks · checksum ' + SUM.checksum.slice(0, 12) + '…'
       : 'Already-traded protocols · ranks recomputed inside this group · ' + SUM.livePriced + ' priced / ' + SUM.liveUnpriced + ' unpriced') + '</div>' +
+    /* the 758 bar sits under the table, not over it: the same figure and the same reasons, one screen
+       down, so the rows the brief wants at the top get the height instead */
+    (pre ? splitBar() : '') +
     '<div class="twocol mt">' + valueTerms() + oddsTerms() + '</div>' +
     (filtered ? '' : '<div class="mt"><div class="cols two">' + (pre ? farmQueue() + closestMarginals() : '') + '</div></div>');
 }
@@ -934,8 +940,8 @@ function triggerPanel(r, e) {
   const be = beFor(e, 0), beFarm = beFor(e, F.farm_carry_mult);
   const tvlExit = r.tvl_usd * (1 - Math.min(1, 2 * be)), tvlKill = r.tvl_usd * (1 - F.kill_tvl_drop_pct / 100);
   return '<div class="panel"><h3>Exit <span>numeric, no discretion</span></h3>' +
-    '<div class="rule"><b>Exit trigger.</b> Day ' + e.days + ', or as soon as the realised drop share reaches <b>' + pct(Math.min(1, 2 * be), 2) + '</b> — the plan paid twice over — ' +
-    'or when TVL falls to <b>' + usd(tvlExit) + '</b> (entry ' + usd(r.tvl_usd) + ' × (1 − ' + pct(Math.min(1, 2 * be), 2) + ')), whichever comes first.</div>' +
+    '<div class="rule"><b>Exit trigger.</b> Exit at day ' + e.days + ' or as soon as the realised drop share reaches <b>' + pct(Math.min(1, 2 * be), 2) +
+    '</b> (twice the gas-only break-even) - TVL below <b>' + usd(tvlExit) + '</b>.</div>' +
     '<div class="rule"><b>KILL.</b> Inside 24 hours if TVL <b>' + usd(tvlKill) + '</b> (−' + F.kill_tvl_drop_pct + '% from entry) or the position is down ' +
     F.kill_drawdown_pct + '% (<b>$' + (S.cap * F.kill_drawdown_pct / 100).toLocaleString('en-US') + '</b> of $' +
     S.cap.toLocaleString('en-US') + '), then revoke every approval.</div>' +
@@ -973,6 +979,9 @@ function renderDetail() {
   const r = ROWS.filter((x) => x.slug === S.slug)[0] || ROWS[0];
   const e = econ(r, S.drop, S.hold);
   return detailHead(r, e) +
+    /* the eight-step plan and its exit rule come before the evidence: they are the action, and both are
+       meant to be read whole on the first screen rather than hunted for under the scatter */
+    '<div class="drow planrow"><div class="wcol">' + farmPanel(r, e) + triggerPanel(r, e) + '</div></div>' +
     /* the audit row comes first, in the order a judge reads it: nearest peers (same category first, ugly
        misses printed), the size-curve scatter, the range-honesty table, then the sensitivity grid. These
        are the same four panels the page already carried, moved up — no panel is rebuilt and no number moves. */
@@ -987,7 +996,7 @@ function renderDetail() {
     '<div class="drow w3">' +
       '<div class="wcol">' + figValuePanel(r) + signalPanel(r) + valueTerms() + '</div>' +
       '<div class="wcol">' + figOddsPanel(r) + oddsTerms() + scoreStrip() + '</div>' +
-      '<div class="wcol">' + farmPanel(r, e) + gasPanel(r, e) + breakEvenPanel(r, e) + signalSensPanel(r, e) + triggerPanel(r, e) + '</div>' +
+      '<div class="wcol">' + gasPanel(r, e) + breakEvenPanel(r, e) + signalSensPanel(r, e) + '</div>' +
     '</div>' +
     '<div class="mt">' + proof3(r) + '</div>' +
     '<div class="drow f">' + tracePanel(r) + '</div>';
@@ -1267,7 +1276,7 @@ function wire() {
   const app = document.getElementById('app');
   wireRows(app);
   wireExpand(app);
-  app.querySelectorAll('[data-g]').forEach((b) => b.addEventListener('click', () => go({ group: b.getAttribute('data-g'), sort: 'rank', tier: 'all', status: 'all' })));
+  app.querySelectorAll('[data-g]').forEach((b) => b.addEventListener('click', () => go({ group: b.getAttribute('data-g'), sort: 'rank', tier: 'all', status: 'all', chain: 'all' })));
   app.querySelectorAll('[data-tier]').forEach((b) => b.addEventListener('click', () => go({ tier: b.getAttribute('data-tier') })));
   app.querySelectorAll('[data-st]').forEach((b) => b.addEventListener('click', () => go({ status: b.getAttribute('data-st') })));
   app.querySelectorAll('[data-bucket]').forEach((b) => b.addEventListener('click', () => go({ bucket: b.getAttribute('data-bucket') })));
