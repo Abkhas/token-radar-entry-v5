@@ -684,6 +684,29 @@ function figOddsPanel(r) {
     '</b></span><i>=</i><span>implied <b>' + usd(r.implied_value_usd) + '</b></span><em>sum closes to the fitted logit ' + t.logit.toFixed(4) +
     (gap > 1e-9 ? ' — residual ' + gap.toExponential(1) : '') + ' · rank #' + r.rank + ' of ' + ROWS.length + '</em></div></div>';
 }
+/* ONE RUNNING FIGURE — the value chain and the odds chain in a single continuous walk,
+   left to right: TVL → ln(TVL+1) → ×b + a → category offset → exp(·) = value → × launch odds
+   → implied value, ending at one dollar amount. Matching the board's panel caption: shot 1 wins. */
+function figRunPanel(r) {
+  const lnT = Math.log(r.tvl_usd + 1), off = offOf(r), t = r.terms;
+  const t1 = V.b * lnT, t2 = V.a + t1, tot = t2 + off.offset, value = Math.exp(tot);
+  const oddsAt = (l) => 1 / (1 + Math.exp(-l)), imp = value * oddsAt(t.logit);
+  const run = (label, read, val) => '<div class="run"><div class="run-k">' + label + '</div><div class="run-v">' + val + '</div><div class="run-n">' + read + '</div></div>';
+  const entries = [
+    ['TVL', 'snapshot field', usd(r.tvl_usd)],
+    ['ln(TVL + 1)', 'log transform', lnT.toFixed(4)],
+    ['× ' + V.b.toFixed(4), 'value slope · ln TVL', sgn(t1) + ' log'],
+    ['+ ' + V.a.toFixed(4), 'value intercept', sgn(t2) + ' log'],
+    ['offset · ' + esc(r.category || 'none'), off.n ? 'n ' + off.n + ' · shrunk ×' + off.multiple.toFixed(3) : 'n ' + off.n + ' < min_n ' + V.offset_rule.min_n + ' → 0', sgn(off.offset) + ' log'],
+    ['exp(·)', 'value curve read at TVL', usd(value)],
+    ['× launch odds', 'sigmoid(logit) · 5-fold Brier', r.odds.toFixed(4)],
+    ['implied value', 'value × odds — sets rank #' + r.rank, usd(Math.round(imp)) + ' total'],
+  ];
+  return '<div class="panel runp"><h3>Running figure <span>TVL → size curve → category → value → odds → implied · one chain, one number</span></h3>' +
+    '<div class="runrow">' + entries.map((e) => run(e[0], e[1], e[2])).join('') + '</div>' +
+    '<div class="calc-eq"><span>ln(TVL+1) <b>' + lnT.toFixed(4) + '</b></span><i>×</i><span>b <b>' + V.b.toFixed(4) + '</b></span><i>+</i><span>a <b>' + V.a.toFixed(4) + '</b></span><i>+</i><span>offset <b>' + sgn(off.offset) + '</b></span><i>=</i><span>value <b>' + usd(value) + '</b></span><i>×</i><span>odds <b>' + r.odds.toFixed(4) + '</b></span><i>=</i><span>implied <b>' + usd(Math.round(imp)) + '</b></span><em>logit ' + t.logit.toFixed(4) + ' · rank #' + r.rank + ' of ' + ROWS.length + '</em></div></div>';
+}
+
 /* the rejected blocks, scored on the same dated sample and both folds */
 function testedNote() {
   const at = (label) => V.terms.filter((t) => t.term === label)[0];
@@ -1011,21 +1034,34 @@ function renderDetail() {
     /* the eight-step plan and its exit rule come before the evidence: they are the action, and both are
        meant to be read whole on the first screen rather than hunted for under the scatter */
     '<div class="drow planrow"><div class="wcol">' + farmPanel(r, e) + triggerPanel(r, e) + '</div></div>' +
-    /* the audit row comes first, in the order a judge reads it: nearest peers (same category first, ugly
-       misses printed), the size-curve scatter, the range-honesty table, then the sensitivity grid. These
-       are the same four panels the page already carried, moved up — no panel is rebuilt and no number moves. */
-    '<div class="drow audrow">' +
+    /* Lever 2 — the per-protocol arithmetic trail: one running figure, a compact chain from snapshot TVL
+       to the implied dollar amount, beside the per-term table that prints every step of the value fit and
+       every rejected term with its two-fold / walk-forward deltas. The same arithmetic at two zooms;
+       nothing new is fitted and no number moves. */
+    '<div class="drow runrow">' +
+      '<div class="wcol">' + figRunPanel(r) + '</div>' +
+      '<div class="wcol">' + figValuePanel(r) + '</div>' +
+    '</div>' +
+    /* the audit row, in the order a judge reads it: nearest peers (same category first, ugly misses
+       printed), the size-curve scatter, the range-honesty table, then the sensitivity grid — the same
+       four panels the page carried, at the v23 widths, no panel rebuilt and no number moved */
+    '<div class="drow peerrow">' +
       '<div class="wcol">' + peersPanel(r) + '</div>' +
       '<div class="wcol">' + curvePanel(r) + '</div>' +
       '<div class="wcol">' + coveragePanel() + '</div>' +
       '<div class="wcol">' + sensPanel(r, e) + '</div>' +
     '</div>' +
-    /* then the walk: value chain on the left, odds chain in the middle, and the farm economics — plan,
-       the whole gas schedule, break-even, signal sensitivity, numeric exit — in the right column */
-    '<div class="drow w3">' +
-      '<div class="wcol">' + figValuePanel(r) + signalPanel(r) + valueTerms() + '</div>' +
+    /* then the walk: the live signals and the value-term scores on the left, the odds chain and its
+       term scores on the right — the two halves side by side, each above its own terms */
+    '<div class="drow w2">' +
+      '<div class="wcol">' + signalPanel(r) + valueTerms() + '</div>' +
       '<div class="wcol">' + figOddsPanel(r) + oddsTerms() + scoreStrip() + '</div>' +
-      '<div class="wcol">' + gasPanel(r, e) + breakEvenPanel(r, e) + signalSensPanel(r, e) + '</div>' +
+    '</div>' +
+    /* and the farm economics as their own face: the gas schedule, the break-even, the signal sensitivity */
+    '<div class="drow farmrow">' +
+      '<div class="wcol">' + gasPanel(r, e) + '</div>' +
+      '<div class="wcol">' + breakEvenPanel(r, e) + '</div>' +
+      '<div class="wcol">' + signalSensPanel(r, e) + '</div>' +
     '</div>' +
     '<div class="mt">' + proof3(r) + '</div>' +
     '<div class="drow f">' + tracePanel(r) + '</div>';
